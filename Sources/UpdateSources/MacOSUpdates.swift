@@ -3,7 +3,8 @@ import Darwin
 
 // macOS updates: show and nudge, never install. Patched only reads two of Apple's own sources and reports what
 // they say. Nothing here downloads, installs or runs anything, and nothing here can ask for admin rights. The
-// only thing the client ever does with a result is open System Settings > Software Update on a click.
+// only things the client ever does with a result are open System Settings > Software Update, or Apple's fixed notes
+// pages, on a click.
 
 /// A macOS version as plain numbers ("27.2.1" is [27, 2, 1]). Only digits and single dots are accepted, at most
 /// four parts, each at most six digits. Comparison is numeric, part by part, with missing parts counting as 0.

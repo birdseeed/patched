@@ -545,10 +545,10 @@ extension SelfUpdater {
 }
 
 /// Starting the new Patched once the old one has quit. The new app is opened with `open -n` and told which
-/// process to wait for; it waits (bounded) before touching any state, so two copies never work at once.
+/// process to wait for; it waits for that process to exit (see `SingleInstanceLock.admit`) before touching any
+/// state, so two copies never work at once.
 public enum SelfRelaunch {
     public static let argument = "--patched-relaunched-after"
-    public static let maxWait: TimeInterval = 15
 
     /// `/usr/bin/open -n <app> --args --patched-relaunched-after <pid>`. Throws if it could not be opened.
     public static func open(appPath: String, waitingFor pid: pid_t = getpid()) throws {
@@ -565,14 +565,24 @@ public enum SelfRelaunch {
         return pid
     }
 
-    /// Waits until `pid` has exited, at most `timeout`. Returns whether it exited.
-    @discardableResult
-    public static func waitForExit(of pid: pid_t, timeout: TimeInterval = maxWait) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while kill(pid, 0) == 0 || errno == EPERM {
-            if Date() >= deadline { return false }
-            usleep(100_000)
-        }
-        return true
+    /// Whether `pid` still exists (a process we may not signal still counts).
+    public static func isRunning(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 || errno == EPERM }
+
+    /// When `pid` started, from the kernel's process table; nil if it is gone or cannot be read.
+    public static func startTime(of pid: pid_t) -> timeval? {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, pid]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0, size > 0, info.kp_proc.p_pid == pid else { return nil }
+        return info.kp_proc.p_starttime
+    }
+
+    /// Whether the copy being replaced is still running. Only the kernel is asked: LaunchServices stops listing
+    /// an app while it is still quitting, which would end the wait too early. A recycled pid always started
+    /// after this process, so it never counts; if start times cannot be read, existence alone decides.
+    public static func isPreviousCopyRunning(_ pid: pid_t, ownPID: pid_t = getpid()) -> Bool {
+        guard isRunning(pid) else { return false }
+        guard let theirs = startTime(of: pid), let ours = startTime(of: ownPID) else { return true }
+        return (theirs.tv_sec, theirs.tv_usec) <= (ours.tv_sec, ours.tv_usec)
     }
 }

@@ -65,7 +65,7 @@ public struct AppUpdatesView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        // Pinned at the top. It only opens Software Update; it is never part of Update All.
+                        // Pinned at the top. It only opens Software Update or Apple's notes pages; it is never part of Update All.
                         if let notice = controller.macOSNotice {
                             MacOSUpdateRowView(notice: notice, controller: controller,
                                                highlighted: controller.focusedRowID == MacOSUpdateNotice.rowID)
@@ -283,8 +283,8 @@ private struct AppUpdateRowView: View {
     }
 }
 
-/// The pinned macOS row: the version on offer, when Apple posted it, Open Software Update and Not now. A new major
-/// is shown in a quieter style, for information. Nothing here installs anything.
+/// The pinned macOS row: the version on offer, when Apple posted it, Open Software Update, Not now, and links to
+/// Apple's notes. A new major is shown in a quieter style, for information. Nothing here installs anything.
 private struct MacOSUpdateRowView: View {
     let notice: MacOSUpdateNotice
     @ObservedObject var controller: AppUpdatesController
@@ -312,6 +312,16 @@ private struct MacOSUpdateRowView: View {
                 if let major = notice.alsoMajorText {
                     Text(verbatim: major).font(.footnote).foregroundStyle(.secondary)
                 }
+                // Apple's own pages, opened in the browser on a click. Patched requests nothing from them.
+                HStack(spacing: 12) {
+                    if let whatsNew = notice.whatsNewURL {
+                        Button(action: { controller.openMacOSNotes(whatsNew) }) { Text("What's new") }
+                            .accessibilityLabel(Text(verbatim: notice.whatsNewAccessibilityLabel))
+                    }
+                    Button(action: { controller.openMacOSNotes(notice.securityNotesURL) }) { Text("Security notes") }
+                        .accessibilityLabel(Text("Read Apple's security notes"))
+                }
+                .buttonStyle(.plain).font(.footnote).foregroundStyle(BrandAccent.color)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Button(action: { Task { await controller.openSoftwareUpdate() } }) { Text("Open Software Update") }

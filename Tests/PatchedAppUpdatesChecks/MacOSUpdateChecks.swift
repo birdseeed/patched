@@ -225,15 +225,62 @@ final class FakeMacOSLookup: @unchecked Sendable {
 
     check("macOS CLI line: update, up to date, major, plist fallback and unavailable") {
         try expect(MacOSUpdateNotice.commandLineLine(.found(macOSStatus())) ==
-                   "macOS 27.0.1: UPDATE AVAILABLE 27.2.1 (26B131), released 2026-11-09. Install it in System Settings > General > Software Update.",
+                   "macOS 27.0.1: UPDATE AVAILABLE 27.2.1 (26B131), released 2026-11-09. Install it in System Settings > General > Software Update. What's new: https://support.apple.com/en-us/127257. Security notes: https://support.apple.com/en-us/100100.",
                    MacOSUpdateNotice.commandLineLine(.found(macOSStatus())))
         try expect(MacOSUpdateNotice.commandLineLine(.found(macOSStatus(minor: nil))) == "macOS 27.0.1: up to date.", "up to date")
         try expect(MacOSUpdateNotice.commandLineLine(.found(macOSStatus(minor: nil, major: "28.0"))) == "macOS 27.0.1: up to date. macOS 28 is available (28.0).", "major")
         let plist = MacOSUpdateStatus(runningVersion: "27.0.1", minor: MacOSUpdate(kind: .minor, version: "27.2.1", build: "26B131", source: .softwareUpdate),
                                       major: nil, source: .softwareUpdate)
         try expect(MacOSUpdateNotice.commandLineLine(.found(plist)) ==
-                   "macOS 27.0.1: UPDATE AVAILABLE 27.2.1 (26B131) (from Software Update). Install it in System Settings > General > Software Update.",
+                   "macOS 27.0.1: UPDATE AVAILABLE 27.2.1 (26B131) (from Software Update). Install it in System Settings > General > Software Update. What's new: https://support.apple.com/en-us/127257. Security notes: https://support.apple.com/en-us/100100.",
                    MacOSUpdateNotice.commandLineLine(.found(plist)))
         try expect(MacOSUpdateNotice.commandLineLine(.unavailable).hasPrefix("macOS: couldn't check"), "unavailable")
+        // Apple's pages are named only beside an update; an unlisted major names the security list alone.
+        for quiet in [MacOSUpdateResult.found(macOSStatus(minor: nil)), .found(macOSStatus(minor: nil, major: "28.0")), .unavailable] {
+            try expect(!MacOSUpdateNotice.commandLineLine(quiet).contains("support.apple.com"), "links without an update: \(MacOSUpdateNotice.commandLineLine(quiet))")
+        }
+        let unlisted = MacOSUpdateNotice.commandLineLine(.found(macOSStatus(minor: "99.1", running: "99.0")))
+        try expect(!unlisted.contains("What's new") && unlisted.hasSuffix("Software Update. Security notes: https://support.apple.com/en-us/100100."), unlisted)
+    }
+
+    check("macOS notes: What's new by major from the built-in list, never guessed; security notes always") {
+        let pages = [15: "https://support.apple.com/en-us/120283", 26: "https://support.apple.com/en-us/122868", 27: "https://support.apple.com/en-us/127257"]
+        for (major, page) in pages {
+            try expect(AppleReleaseNotes.whatsNewURL(major: major)?.absoluteString == page, "macOS \(major): \(String(describing: AppleReleaseNotes.whatsNewURL(major: major)))")
+        }
+        for major in [nil, 0, 14, 16, 25, 28, 99] as [Int?] {
+            try expect(AppleReleaseNotes.whatsNewURL(major: major) == nil, "a guessed page for \(String(describing: major))")
+        }
+        try expect(AppleReleaseNotes.securityReleasesURL.absoluteString == "https://support.apple.com/en-us/100100", "security list")
+        // An update is about the running major; a major notice is about the new one.
+        let minor = try MacOSUpdateNotice(macOSStatus(minor: "26.3", running: "26.1")).unwrap()
+        try expect(minor.whatsNewURL?.absoluteString == pages[26] && minor.securityNotesURL == AppleReleaseNotes.securityReleasesURL, "minor: \(String(describing: minor.whatsNewURL))")
+        let major = try MacOSUpdateNotice(macOSStatus(minor: nil, major: "27.0", running: "26.1")).unwrap()
+        try expect(major.isMajor && major.whatsNewURL?.absoluteString == pages[27], "major: \(String(describing: major.whatsNewURL))")
+        try expect(major.whatsNewAccessibilityLabel == "Read what's new in macOS 27 on Apple's website", major.whatsNewAccessibilityLabel)
+        // Beside a newer major, the row is still about the update to the running major.
+        let both = try MacOSUpdateNotice(macOSStatus(minor: "26.3", major: "27.0", running: "26.1")).unwrap()
+        try expect(both.whatsNewURL?.absoluteString == pages[26], "both: \(String(describing: both.whatsNewURL))")
+        let unknown = try MacOSUpdateNotice(macOSStatus(minor: nil, major: "28.0")).unwrap()
+        try expect(unknown.whatsNewURL == nil && unknown.securityNotesURL == AppleReleaseNotes.securityReleasesURL, "unlisted major: \(String(describing: unknown.whatsNewURL))")
+    }
+
+    check("macOS notes: a click opens exactly Apple's page; any other URL is refused; a check opens nothing") {
+        let (c, _, opener) = controller(.found(macOSStatus()))
+        await runCheck(c)
+        let notice = try c.macOSNotice.unwrap()
+        try expect(opener.nothingOpened, "a check opened \(opener.urls)")
+        let whatsNew = try notice.whatsNewURL.unwrap()
+        try expect(c.openMacOSNotes(whatsNew) && opener.urls == [URL(string: "https://support.apple.com/en-us/127257")!], "What's new opened: \(opener.urls)")
+        try expect(c.openMacOSNotes(notice.securityNotesURL) && opener.urls.last == URL(string: "https://support.apple.com/en-us/100100")! && opener.urls.count == 2,
+                   "Security notes opened: \(opener.urls)")
+        for other in ["https://support.apple.com/en-us/100101", "http://support.apple.com/en-us/100100", "https://support.apple.com/en-us/100100/",
+                      "https://support.apple.com/en-us/100100?x=1", "https://example.com/en-us/127257", "file:///etc/hosts",
+                      "x-apple.systempreferences:com.apple.Software-Update-Settings.extension"] {
+            try expect(!c.openMacOSNotes(URL(string: other)!), "opened \(other)")
+        }
+        try expect(opener.urls.count == 2 && opener.apps.isEmpty && opener.appPaths.isEmpty, "a refused URL reached the opener: \(opener.urls)")
+        opener.failURLs = true
+        try expect(!c.openMacOSNotes(whatsNew), "a failed open reported success")
     }
 }

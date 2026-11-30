@@ -37,7 +37,8 @@ enum LegacyStateMigration {
         let current = locations(newSupport, newCache)
         let markerPath = supportParent + "/.patched-state-migration.json"
         let expectedPairs = [(oldSupport, newSupport), (oldCache, newCache)]
-        // No previous state: normal startup must not create or change the user's Library folders.
+        // No previous state: normal startup must not create or change the user's state folders. (The app's
+        // single-instance lock does create the `Patched` parent, which migration treats as an existing parent.)
         if FileSafety.pathState(markerPath) == .absent && FileSafety.pathState(oldSupport) == .absent
             && FileSafety.pathState(oldCache) == .absent { return current }
         // Migration finished and no legacy folders have reappeared: the migrated folders are

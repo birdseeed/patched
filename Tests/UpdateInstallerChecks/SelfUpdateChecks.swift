@@ -652,9 +652,19 @@ func registerSelfUpdateChecks() {
                      ["/x/Patched", "--other", "12"], ["/x/Patched", flag, "99999999999999"]] {
             try expect(SelfRelaunch.pidToAwait(in: args, ownPID: 7) == nil, "accepted \(args)")
         }
-        let started = Date()
-        try expect(SelfRelaunch.waitForExit(of: 99_999_999, timeout: 2), "a process that does not exist was waited for")
-        try expect(Date().timeIntervalSince(started) < 1, "waited for a missing process")
-        try expect(!SelfRelaunch.waitForExit(of: getpid(), timeout: 0.3), "own (running) process reported as exited")
+        try expect(!SelfRelaunch.isRunning(99_999_999), "a process that does not exist was reported running")
+        try expect(SelfRelaunch.isRunning(getpid()), "own process reported as gone")
+        // The copy being replaced started before us; a recycled pid starts after. Our parent stands in for the
+        // former, a child we start now for the latter.
+        try expect(SelfRelaunch.startTime(of: getpid()) != nil, "own start time unreadable")
+        try expect(SelfRelaunch.isPreviousCopyRunning(getppid()), "an older live process was not counted")
+        try expect(!SelfRelaunch.isPreviousCopyRunning(99_999_999), "a process that does not exist was counted")
+        let child = Process()
+        child.executableURL = URL(fileURLWithPath: "/bin/sleep")
+        child.arguments = ["30"]
+        try child.run()
+        defer { child.terminate(); child.waitUntilExit() }
+        try expect(SelfRelaunch.isRunning(child.processIdentifier), "child not running")
+        try expect(!SelfRelaunch.isPreviousCopyRunning(child.processIdentifier), "a process started after us was counted as the previous copy")
     }
 }

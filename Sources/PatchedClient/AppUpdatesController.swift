@@ -684,7 +684,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                             adminUpdates: Bool = AdminUpdateFlag.isEnabled(),
                             packageUpdates: Bool = AdminUpdateFlag.isPackageEnabled()) -> AppUpdatesController {
         // Nothing real is resolved here: the state folders are chosen on first use (a check, update,
-        // rollback, recovery or state refresh), so constructing or rendering the app touches no user state.
+        // rollback, recovery or state refresh), so constructing or rendering the app touches no updater state.
         let state = LazyState(explicit: installerLocations)
         let index: any CaskIndexProviding = caskIndex ?? LazyCaskIndex(fetcher: fetcher)
         let installer = LazyInstaller(state, admin: adminUpdates || packageUpdates
@@ -1041,6 +1041,15 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     @discardableResult public func openSoftwareUpdate() async -> Bool {
         if urlOpener.open(SoftwareUpdateLinks.settingsURL) { return true }
         return await urlOpener.openApplication(bundleID: SoftwareUpdateLinks.systemSettingsBundleID)
+    }
+
+    /// A click on What's new or Security notes on the macOS row: opens Apple's page in the browser, nothing else.
+    /// Only the addresses built into `AppleReleaseNotes` are opened; any other URL is refused. Patched requests
+    /// nothing from the page and installs nothing. Only that click reaches here: Update All, automatic updates, the
+    /// scheduler and the command line never do.
+    @discardableResult public func openMacOSNotes(_ url: URL) -> Bool {
+        guard AppleReleaseNotes.isKnown(url) else { return false }
+        return urlOpener.open(url)
     }
 
     /// "Not now" on the macOS row: hides it until a different version is found. Remembered per user.

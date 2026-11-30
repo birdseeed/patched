@@ -3,6 +3,9 @@ import AppKit
 import PatchedClient
 import UpdateInstaller
 
+/// Posted by a second launch so the running copy shows its main window, as a Dock-icon reopen would.
+private let showMainWindowNotification = Notification.Name("im.patched.app.showMainWindow")
+
 @main
 enum PatchedEntry {
     // Retain the migration lease throughout the app session, including before
@@ -10,10 +13,9 @@ enum PatchedEntry {
     @MainActor private static var installerLocations: InstallerLocations?
 
     @MainActor static func main() {
-        // Reopened by a self-update: let the previous Patched finish quitting before touching any state.
-        if let previous = SelfRelaunch.pidToAwait(in: CommandLine.arguments) {
-            SelfRelaunch.waitForExit(of: previous)
-        }
+        // First, before any state is touched: a losing second copy must not run migration, clean up work
+        // folders or show the migration notice. A self-update relaunch waits for the old copy (see admit).
+        enforceSingleInstance(previous: SelfRelaunch.pidToAwait(in: CommandLine.arguments))
         // A self-update that crashed or was killed can leave its staging folder beside the app; nothing else
         // would ever remove it. Only Patched.app installs (not swift run builds) have one.
         let bundlePath = Bundle.main.bundlePath
@@ -31,6 +33,46 @@ enum PatchedEntry {
             exit(1)
         }
         PatchedApp.main()
+    }
+
+    /// Two Patched processes would both run the background schedule against the same per-user state. The lock
+    /// sits in Patched's own support folder, not the updater folder that migration may rename. A second launch
+    /// asks the running copy to show its window and exits. A lock that cannot be taken for any other reason is
+    /// logged and ignored: the guard must never stop Patched from starting.
+    @MainActor private static func enforceSingleInstance(previous: pid_t?) {
+        let decision = SingleInstanceLock.admit(
+            previousAlive: previous.map { pid in { SelfRelaunch.isPreviousCopyRunning(pid) } },
+            tryLock: {
+                do { return SingleInstanceLock.acquire(in: try InstallerLocations.patchedSupportFolder()) }
+                catch { return .failed(String(describing: error)) }
+            })
+        switch decision {
+        case .acquired:
+            return
+        case .failed(let reason):
+            FileHandle.standardError.write(Data("Patched could not take its single-instance lock; continuing: \(reason)\n".utf8))
+        case .quietExit:
+            // The old copy is still running, so the user is not left without one.
+            FileHandle.standardError.write(Data("Patched is still running after an update restart; this copy is exiting.\n".utf8))
+            exit(0)
+        case .handOver:
+            // `swift run` builds have no bundle id, so there is no other copy to look up.
+            let other = Bundle.main.bundleIdentifier.flatMap { id in
+                NSRunningApplication.runningApplications(withBundleIdentifier: id).first {
+                    $0.processIdentifier != getpid() && $0.isFinishedLaunching && !$0.isTerminated
+                }
+            }
+            // Even a copy whose bundle was deleted from disk is still running and listening.
+            if let other {
+                DistributedNotificationCenter.default().postNotificationName(
+                    showMainWindowNotification, object: nil, userInfo: nil, deliverImmediately: true)
+                other.activate()
+                exit(0)
+            }
+            // No finished-launching copy to hand over to (a `swift run` build, or one still starting up).
+            showStateAlert("Patched is already running", detail: "Another copy of Patched is running. Quit it, then open Patched again.")
+            exit(0)
+        }
     }
 
     @MainActor private static func showStateAlert(_ message: String, detail: String) {
@@ -247,6 +289,14 @@ private final class PatchedWindowPresenceMarkerView: NSView {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         launched = true
+        // A second launch cannot be reopened through NSWorkspace (under `open -n` the URL resolves to itself),
+        // so it asks this copy over the distributed notification centre. Object and userInfo are ignored.
+        DistributedNotificationCenter.default().addObserver(forName: showMainWindowNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.reopen.open()
+                NSApp.activate(ignoringOtherApps: true)
+            }
+        }
         startBackgroundChecksIfReady()
     }
 

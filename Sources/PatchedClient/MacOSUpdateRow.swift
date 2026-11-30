@@ -6,7 +6,8 @@ import UpdateSources
 // The pinned macOS row. Patched shows the macOS update and opens System Settings › Software Update on a click;
 // it never downloads, installs or asks for admin rights for macOS. The row is not an `AppUpdateRow` and has no
 // `AppCheckOutcome`, so Update All, automatic updates and the command line's `update`, which act only on those,
-// cannot reach it. Its only actions are Open Software Update and Not now.
+// cannot reach it. Its only actions are Open Software Update, Not now,
+// and What's new and Security notes, which open fixed Apple pages in the browser.
 
 /// Looks up the macOS update once per check. nil on the controller: no lookup (fixtures and tests).
 public typealias MacOSUpdateCheck = @Sendable () async -> MacOSUpdateResult
@@ -16,6 +17,30 @@ public enum SoftwareUpdateLinks {
     public static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.Software-Update-Settings.extension")!
     /// System Settings itself, when the pane's URL does not open.
     public static let systemSettingsBundleID = "com.apple.systempreferences"
+}
+
+/// Apple's own pages about a macOS update, as fixed addresses built into Patched. Patched never requests them: the
+/// macOS row opens one in the browser on a click, and the command line prints them as text.
+public enum AppleReleaseNotes {
+    /// "What's new in the updates for macOS <name> <major>", by major version. Apple's page numbers cannot be worked
+    /// out from the version, so each new major needs an entry here; a major without one gets no link.
+    static let whatsNewPages: [Int: String] = [
+        15: "https://support.apple.com/en-us/120283",
+        26: "https://support.apple.com/en-us/122868",
+        27: "https://support.apple.com/en-us/127257",
+    ]
+    /// Apple's list of security releases, which links each release's notes. The same for every version.
+    public static let securityReleasesURL = URL(string: "https://support.apple.com/en-us/100100")!
+
+    /// The What's new page for a macOS major, or nil when it is not in the list. Never guessed.
+    public static func whatsNewURL(major: Int?) -> URL? {
+        major.flatMap { whatsNewPages[$0] }.flatMap(URL.init(string:))
+    }
+
+    /// True only for the addresses above: the only pages the macOS row may open.
+    public static func isKnown(_ url: URL) -> Bool {
+        url == securityReleasesURL || whatsNewPages.values.contains(url.absoluteString)
+    }
 }
 
 /// What the macOS row (and its menu item) shows: the minor update when there is one, otherwise a newer major.
@@ -75,6 +100,15 @@ public struct MacOSUpdateNotice: Equatable, Sendable {
     public var alsoMajorText: String? {
         alsoMajor.map { String(localized: "macOS \($0.majorVersion.map(String.init) ?? $0.version) is also available.") }
     }
+    /// Apple's What's new page for the offered version's major: the running major for an update, the new one for a
+    /// major. nil when that major is not in Patched's list.
+    public var whatsNewURL: URL? { AppleReleaseNotes.whatsNewURL(major: update.majorVersion) }
+    /// Apple's security releases list.
+    public var securityNotesURL: URL { AppleReleaseNotes.securityReleasesURL }
+    /// VoiceOver's label for the What's new link.
+    public var whatsNewAccessibilityLabel: String {
+        String(localized: "Read what's new in macOS \(update.majorVersion.map(String.init) ?? update.version) on Apple's website")
+    }
     /// The menu line: "macOS  27.0.1 → 27.2.1 — Software Update", or "macOS 28 is available".
     public var menuTitle: String {
         isMajor ? title : String(localized: "macOS  \(versionChange) — Software Update")
@@ -91,6 +125,9 @@ extension MacOSUpdateNotice {
             let build = minor.build.map { " (\($0))" } ?? ""
             let posted = minor.postingDate.map { ", released \($0)" } ?? ""
             parts.append("macOS \(status.runningVersion): UPDATE AVAILABLE \(minor.version)\(build)\(posted)\(from). Install it in System Settings > General > Software Update.")
+            // Printed as text only; nothing is fetched.
+            if let whatsNew = AppleReleaseNotes.whatsNewURL(major: minor.majorVersion) { parts.append("What's new: \(whatsNew.absoluteString).") }
+            parts.append("Security notes: \(AppleReleaseNotes.securityReleasesURL.absoluteString).")
         } else {
             parts.append("macOS \(status.runningVersion): up to date\(from).")
         }

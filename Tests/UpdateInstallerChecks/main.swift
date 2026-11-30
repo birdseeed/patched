@@ -2352,6 +2352,7 @@ registerAdminChecks()
 registerVendorPackageChecks()
 registerSelfServiceChecks()
 registerSelfUpdateChecks()
+registerSingleInstanceChecks()
 
 // Run only the temporary-root migration checks when requested explicitly.
 if Array(CommandLine.arguments.dropFirst()) == ["--migration"] { cases.removeAll() }

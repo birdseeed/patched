@@ -86,8 +86,8 @@ restore data.
   (`hw.target`) count. The request is a single anonymous GET with a plain
   `Patched/<version>` User-Agent and no user data, redirects only within
   gdmf.apple.com, on the normal check schedule and on a plain `patched check`. Its answer can never download,
-  install or run anything: the most it can do is show a wrong version, and the only
-  action on the row is opening System Settings › Software Update.
+  install or run anything: the most it can do is show a wrong version. The row can open only System Settings ›
+  Software Update and the fixed Apple pages built into Patched; nothing in the answer becomes a link.
 - `/Library/Preferences/com.apple.SoftwareUpdate.plist`, read as a file (the file
   itself must not be a symlink; 1 MiB cap) for what Software Update itself last found. Only its macOS entries in
   `RecommendedUpdates` and `LastSuccessfulDate` are read. It is used on its own when
@@ -407,7 +407,7 @@ which fails safe.
 
 Patched shows when a macOS update is available and can remind you about it. It never
 downloads or installs macOS, never runs `softwareupdate` and never asks for admin rights
-for this. The only action is opening System Settings › Software Update, where Apple's
+for this. The install action is opening System Settings › Software Update, where Apple's
 own updater asks for your password and does the install. Update All, automatic updates
 and the command line's `update` leave the macOS row out, and this exclusion is enforced
 in the same places as the `.pkg`, admin and App Store exclusions.
@@ -417,7 +417,8 @@ It reads two sources, both Apple's (see "What the tool trusts"):
   anonymous GET on the normal check schedule and on a plain `patched check`. The response is size-capped and strictly
   parsed, and only versions whose supported-device list includes this Mac count. It is
   untrusted metadata: the worst a wrong or hostile answer can do is show a wrong version
-  or a needless reminder, because the only thing the row can open is System Settings.
+  or a needless reminder, because the row can open only System Settings and the fixed Apple
+  pages described below.
 - `/Library/Preferences/com.apple.SoftwareUpdate.plist`, which is readable without admin
   rights, for what Software Update itself has found. This needs no network. When Apple's
   feed cannot be reached or parsed, or does not list this Mac, the plist's answer is shown
@@ -425,6 +426,10 @@ It reads two sources, both Apple's (see "What the tool trusts"):
 
 A newer version of the running major is an update. A newer major is shown as available,
 for information only.
+
+The row also links to Apple's What's new page for that macOS version and to Apple's security
+releases list: fixed `support.apple.com` URLs built into Patched, opened in the browser only
+on a click, with nothing fetched from them and nothing parsed.
 
 Deadlines set by an organisation will come in a later release. They will be read only
 from forced managed preferences, as automatic updates are, and fail closed (no deadline)
