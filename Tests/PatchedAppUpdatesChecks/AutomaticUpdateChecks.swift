@@ -273,6 +273,43 @@ private struct FakeManaged: ManagedPreferenceReading {
         try offRig.noInstallerActivity()
     }
 
+    check("managed: every combination of automatic updates and Patched's own updates, user or managed") {
+        // Each key is the user's (on or off), managed on, managed off, or managed with an invalid value.
+        enum Source: CaseIterable { case userOn, userOff, managedOn, managedOff, managedInvalid }
+        func managedValue(_ source: Source) -> Any? {
+            switch source { case .managedOn: return true; case .managedOff: return false; case .managedInvalid: return "yes"; default: return nil }
+        }
+        for apps in Source.allCases {
+            for own in Source.allCases {
+                let store = MemoryAutomaticUpdateStore()
+                store.enabled = apps == .userOn; store.selfUpdatesEnabled = own == .userOn; store.selfUpdatesIndependenceMigrated = true
+                var forced: [String: Any] = [:]
+                if let value = managedValue(apps) { forced[AutomaticUpdateSettings.enabledKey] = value }
+                if let value = managedValue(own) { forced[AutomaticUpdateSettings.selfUpdatesKey] = value }
+                let s = AutomaticUpdateSettings(store: store, managed: ManagedPreferences(reader: FakeManaged(forced: forced)))
+                let name = "apps \(apps), own \(own)"
+                let appsOn = apps == .userOn || apps == .managedOn
+                try expect(s.isEnabled == appsOn && s.enabledLocked == (managedValue(apps) != nil), "\(name): apps \(s.isEnabled)")
+                // Patched's own updates: the managed value wins; otherwise the user's choice, unless the organisation
+                // turned automatic updates off (or set an invalid value), which turns it off and locks it.
+                let orgOff = apps == .managedOff || apps == .managedInvalid
+                let expectedOn: Bool, expectedLocked: Bool
+                switch own {
+                case .managedOn: expectedOn = true; expectedLocked = true
+                case .managedOff, .managedInvalid: expectedOn = false; expectedLocked = true
+                case .userOn: expectedOn = !orgOff; expectedLocked = orgOff
+                case .userOff: expectedOn = false; expectedLocked = orgOff
+                }
+                try expect(s.selfUpdatesEnabled == expectedOn && s.selfUpdatesLocked == expectedLocked && s.canChangeSelfUpdates == !expectedLocked,
+                           "\(name): own on \(s.selfUpdatesEnabled) locked \(s.selfUpdatesLocked)")
+                // A user change takes effect exactly when the box is not locked, and never touches automatic updates.
+                s.setSelfUpdatesEnabled(!expectedOn)
+                try expect(s.selfUpdatesEnabled == (expectedLocked ? expectedOn : !expectedOn) && s.isEnabled == appsOn,
+                           "\(name): after a change own \(s.selfUpdatesEnabled) apps \(s.isEnabled)")
+            }
+        }
+    }
+
     check("managed: one key managed locks only that key; unmanaged keys stay the user's") {
         let (s, store) = settings(enabled: true, time: "04:00", managed: [AutomaticUpdateSettings.timeKey: "01:15"])
         try expect(!s.enabledLocked && s.timeLocked && s.isEnabled && s.time.string == "01:15", "state")

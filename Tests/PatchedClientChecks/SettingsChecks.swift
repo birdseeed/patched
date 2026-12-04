@@ -70,7 +70,7 @@ import PatchedShell
         let view = code(try source("Sources/PatchedClient/SettingsView.swift"))
         for token in ["OpenAtLoginView(controller: openAtLogin)", "Self.scheduleText", "notifications.statusText",
                       "Open Notification Settings", "Text(\"Version\")", "Install updates automatically",
-                      ".disabled(automaticUpdates.enabledLocked)", ".disabled(automaticUpdates.timeLocked || !automaticUpdates.isEnabled)",
+                      ".disabled(automaticUpdates.enabledLocked)", ".disabled(automaticUpdates.timeLocked || !(automaticUpdates.isEnabled || automaticUpdates.selfUpdatesEnabled))",
                       "AutomaticUpdateSettings.lockedNote", "AutomaticUpdateSettings.invalidNote", "Form {", ".formStyle(.grouped)", "Section(",
                       "Text(\"Also update Patched itself\")", ".disabled(!automaticUpdates.canChangeSelfUpdates)",
                       "automaticUpdates.setSelfUpdatesEnabled(", "AutomaticUpdateSettings.selfUpdatesDetailText"] {
@@ -80,7 +80,7 @@ import PatchedShell
         let automaticAt = view.range(of: "Text(\"Install updates automatically\")")!.lowerBound
         let selfAt = view.range(of: "Text(\"Also update Patched itself\")")!.lowerBound
         let timeAt = view.range(of: "DatePicker(")!.lowerBound
-        try expect(automaticAt < selfAt && selfAt < timeAt, "The Patched-itself box is not directly under the automatic updates switch")
+        try expect(automaticAt < selfAt && selfAt < timeAt, "The Patched-itself box is not between the automatic updates switch and the time")
         try expect(!SettingsView.automaticDetailText.contains("skips open apps, Patched itself"), "Detail text still says Patched itself is always skipped")
         try expect(SettingsView.scheduleText == "Patched checks for updates when it opens and every 3 hours. It only installs updates on its own if you turn on automatic updates below.",
                    "Schedule line changed")

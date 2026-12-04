@@ -76,7 +76,7 @@ import PatchedShell
 }
 
 /// `SMAppService.mainApp` for `SystemLoginItem`: records what was asked of it and never registers anything real.
-@MainActor final class FakeMainAppService: MainAppServicing {
+@MainActor class FakeMainAppService: MainAppServicing {
     var status: LoginItemStatus = .notRegistered
     var registerResult: LoginItemStatus = .enabled
     var registers = 0, unregisters = 0, openedSettings = 0
@@ -314,6 +314,9 @@ struct FakeNetworkDown: Error {}
         rig.scheduler.start(); await rig.settle()
         try expect(rig.notifier.posted.isEmpty, "notified for apps Patched cannot install: \(rig.notifier.posted)")
         try expect(rig.controller.availableUpdateCount == 0, "badge counts non-installable updates")
+        // The menu header agrees with the empty badge: no "2 app updates" beside a badge of nothing.
+        let menu = rig.controller.menuUpdates()
+        try expect(menu.header == "2 updates Patched can't install" && !menu.header.contains("app update"), "menu header: \(menu.header)")
     }
 
     check("notify: a failed check, or an app that could not be checked, never notifies or repeats") {
@@ -401,6 +404,7 @@ struct FakeNetworkDown: Error {}
         rig.scheduler.start(); await rig.settle()
         try expect(rig.controller.availableUpdateCount == 2 && rig.notifier.posted.first?.count == 2,
                    "badge \(rig.controller.availableUpdateCount) vs notification \(rig.notifier.posted.map(\.count))")
+        try expect(rig.controller.menuUpdates().header == "\(rig.controller.availableUpdateCount) app updates", "menu header: \(rig.controller.menuUpdates().header)")
         // The user checks again: no notification, and the next scheduled check stays quiet too.
         await runCheck(rig.controller)
         rig.clock.advance(interval); try rig.timer.fireActive(); await rig.settle()
@@ -562,6 +566,63 @@ struct FakeNetworkDown: Error {}
         controller.setEnabled(false)
         try expect(service.unregisters == 1 && !controller.isOn && controller.status == .notRegistered, "unregister: \(service.unregisters)")
         try expect(signatureReads == 1, "the signature was read \(signatureReads) times")
+    }
+
+    check("login item: a signed copy in /Applications that macOS reports as not found can still be turned on") {
+        let home = URL(fileURLWithPath: "/Users/someone", isDirectory: true)
+        @MainActor func item(_ path: String, team: String?, _ service: FakeMainAppService) -> SystemLoginItem {
+            SystemLoginItem(inAppBundle: { true }, bundleURL: { URL(fileURLWithPath: path) }, homeDirectory: { home },
+                            teamID: { team }, service: service)
+        }
+        // Signed, in /Applications, never registered: offered as off, and turning it on registers.
+        let fresh = FakeMainAppService(); fresh.status = .notFound
+        let controller = OpenAtLoginController(item: item("/Applications/Patched.app", team: "ABCDE12345", fresh))
+        try expect(controller.status == .notRegistered && controller.isAvailable && !controller.isOn, "signed in /Applications: \(controller.status)")
+        controller.setEnabled(true)
+        try expect(fresh.registers == 1 && controller.status == .enabled, "register: \(fresh.registers) \(controller.status)")
+        // ~/Applications counts too.
+        let personal = FakeMainAppService(); personal.status = .notFound
+        try expect(item("/Users/someone/Applications/Patched.app", team: "ABCDE12345", personal).status == .notRegistered, "~/Applications")
+        // A failed register() is shown, not swallowed.
+        struct Refused: Error, LocalizedError { var errorDescription: String? { "Operation not permitted" } }
+        final class Failing: FakeMainAppService { override func register() throws { registers += 1; throw Refused() } }
+        let failing = Failing(); failing.status = .notFound
+        let refused = OpenAtLoginController(item: item("/Applications/Patched.app", team: "ABCDE12345", failing))
+        refused.setEnabled(true)
+        try expect(failing.registers == 1 && refused.statusText.contains("Operation not permitted") && refused.isAvailable,
+                   "failed register: \(refused.statusText)")
+        // Translocated, in a subfolder, on a disk image or in Downloads: still not found, still greyed out.
+        for path in ["/private/var/folders/xy/abc/T/AppTranslocation/1234-5678/d/Patched.app", "/Applications/Utilities/Patched.app",
+                     "/Volumes/Patched/Patched.app", "/Users/someone/Downloads/Patched.app"] {
+            let service = FakeMainAppService(); service.status = .notFound
+            let away = OpenAtLoginController(item: item(path, team: "ABCDE12345", service))
+            try expect(away.status == .notFound && !away.isAvailable, "\(path): \(away.status)")
+        }
+        // Symlinks are resolved: a link to /Applications counts, a link from /Applications to elsewhere does not.
+        let temp = try FileManager.default.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                                               appropriateFor: URL(fileURLWithPath: NSTemporaryDirectory()), create: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let link = temp.appendingPathComponent("apps")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: "/Applications"))
+        try expect(SystemLoginItem.isInstalledLocation(link.appendingPathComponent("Patched.app"), home: home), "link to /Applications not resolved")
+        let elsewhere = temp.appendingPathComponent("Elsewhere.app")
+        try FileManager.default.createDirectory(at: temp.appendingPathComponent("real/Patched.app"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: elsewhere, withDestinationURL: temp.appendingPathComponent("real/Patched.app"))
+        try expect(!SystemLoginItem.isInstalledLocation(elsewhere, home: home), "a temp folder counted as installed")
+        // Other service answers pass through unchanged for a signed copy.
+        for passed in [LoginItemStatus.enabled, .requiresApproval, .notRegistered] {
+            let service = FakeMainAppService(); service.status = passed
+            try expect(item("/Applications/Patched.app", team: "ABCDE12345", service).status == passed, "\(passed) changed")
+        }
+        // Ad hoc behaviour is unchanged: not found in /Applications is still needs Developer ID, and nothing registers.
+        let adHoc = FakeMainAppService(); adHoc.status = .notFound
+        let unsigned = OpenAtLoginController(item: item("/Applications/Patched.app", team: nil, adHoc))
+        unsigned.setEnabled(true)
+        try expect(unsigned.status == .needsDeveloperID && !unsigned.isAvailable && adHoc.registers == 0, "ad hoc: \(unsigned.status)")
+        // Outside an app bundle nothing changes either.
+        let loose = FakeMainAppService(); loose.status = .notFound
+        try expect(SystemLoginItem(inAppBundle: { false }, bundleURL: { URL(fileURLWithPath: "/Applications/Patched.app") }, homeDirectory: { home },
+                                   teamID: { "ABCDE12345" }, service: loose).status == .notFound, "outside a bundle")
     }
 
     check("login item: a registration waiting for approval says where to allow it and offers the Login Items button") {

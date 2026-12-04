@@ -165,13 +165,13 @@ public struct SettingsView: View {
                     Text("Install updates automatically")
                 }
                 .disabled(automaticUpdates.enabledLocked)
-                // Shows what is in effect: off whenever automatic updates are off.
+                // Independent of the switch above: it can be on while app updates are not automatic.
                 Toggle(isOn: Binding(get: { automaticUpdates.selfUpdatesEnabled }, set: { automaticUpdates.setSelfUpdatesEnabled($0) })) {
                     Text("Also update Patched itself")
                 }
                 .disabled(!automaticUpdates.canChangeSelfUpdates)
                 DatePicker(selection: timeBinding, displayedComponents: .hourAndMinute) { Text("Time") }
-                    .disabled(automaticUpdates.timeLocked || !automaticUpdates.isEnabled)
+                    .disabled(automaticUpdates.timeLocked || !(automaticUpdates.isEnabled || automaticUpdates.selfUpdatesEnabled))
                 if automaticUpdates.enabledLocked || automaticUpdates.timeLocked || automaticUpdates.selfUpdatesLocked {
                     Text(verbatim: AutomaticUpdateSettings.lockedNote).foregroundStyle(.secondary)
                 }

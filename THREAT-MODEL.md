@@ -74,8 +74,8 @@ restore data.
   as "Patched X is available"; a direct click on Download opens that validated page
   in the browser, and a direct, confirmed click on Update installs the release as
   described in "Patched updating itself" below. Nothing is downloaded, installed or
-  opened automatically, unless the user (or an organisation) has turned on both automatic
-  updates and "Also update Patched itself", in which case the daily run may install it as
+  opened automatically, unless the user (or an organisation) has turned on "Also update
+  Patched itself" (with or without automatic app updates), in which case the daily run may install it as
   described there. Patched's own row is never part of Update All.
 - Apple's public OS version feed, `https://gdmf.apple.com/v2/pmv` (https, 1 MiB cap,
   strictly parsed), only to say that a newer macOS exists. It is untrusted metadata:
@@ -167,11 +167,13 @@ Update All, ordinary scheduled checks and the command line (including `--all`) h
 no path to it. It is offered only in an installed `Patched.app` whose bundle ID is
 `im.patched.app`, and only while nothing else is checking or installing.
 
-The one other way in is opt-in: "Also update Patched itself", off by default, under
-"Install updates automatically" (managed key `AutomaticSelfUpdatesEnabled`, which fails
-closed like the others and has no effect while automatic updates are off, including when
-an organisation turns them off). With both on, the daily automatic run, after its app
-updates have finished, calls `installSelfUpdateAutomatically`, which goes through the same
+The one other way in is opt-in: "Also update Patched itself", off by default, beside
+"Install updates automatically" and independent of it (managed key `AutomaticSelfUpdatesEnabled`,
+which fails closed like the others). When an organisation forces `AutomaticUpdatesEnabled` off,
+or sets it to an invalid value, and does not manage `AutomaticSelfUpdatesEnabled`, this is off
+and locked too, so a Mac they meant to keep from installing on its own still never does. With it
+on, the daily automatic run at the chosen time, after any app updates (none when automatic app
+updates are off), calls `installSelfUpdateAutomatically`, which goes through the same
 `startSelfInstall` and the same `SelfUpdater` as the confirmed click: every check below
 applies unchanged and nothing is added or relaxed. It runs only when nothing else is going
 on (no check, install, roll back, recovery, Self Service install, open question, Apple
@@ -266,7 +268,8 @@ With "Also update Patched itself" on, the same compromise reaches those users wi
 anyone clicking Update: a malicious release that passes every check (a signature with the
 release key, and for a pinned Patched the owner's Developer ID and notarisation) is
 installed at the next daily run once its 24 hours are up. The mitigations: it is off by
-default and needs automatic updates on as well; it uses exactly the same checks as the
+default (and an organisation that turns automatic updates off turns it off unless it says
+otherwise); it uses exactly the same checks as the
 click, so it needs exactly the same keys; the 24-hour wait, counted on each Mac from when
 that Mac first saw the release, gives time to notice and pull a bad release (and Apple to
 revoke its certificate or notarisation, which the revocation check then refuses) before
@@ -292,10 +295,11 @@ Off by default, set by the user in Settings or by an organisation through manage
 (`AutomaticUpdatesEnabled`, `AutomaticUpdatesTime` and `AutomaticSelfUpdatesEnabled`, for `im.patched.app`). It is the one
 deliberate exception to "nothing installs until you choose Update". The only code that can
 start it is the scheduler's `runAutomaticIfDue`, after a successful check, when the setting
-is on, the chosen time has passed by no more than 6 hours and it is still the same day (the window never crosses midnight, so a late time has a shorter window), and no run is recorded for today.
+(or "Also update Patched itself") is on, the chosen time has passed by no more than 6 hours and it is still the same day (the window never crosses midnight, so a late time has a shorter window), and no run is recorded for today.
 It calls the same `updateAll` as the Update All button, in a narrower `automatic` form, so
 every check in "What is checked for every update" applies, and each app is rechecked just
-before its install.
+before its install. With only "Also update Patched itself" on, `updateAll` is not called at
+all: the run installs no app and goes straight to Patched's own update.
 
 Exclusions, enforced twice (in Update All's selection and again in the automatic form):
 installer packages (Apple's Installer needs a password), root-owned or admin apps, including
@@ -308,7 +312,8 @@ assertions. Roll back works as for any update.
 Managed values are read with `CFPreferencesAppValueIsForced`: only a forced value counts, so a
 user default is never mistaken for policy. A forced value locks the control. A forced
 `AutomaticUpdatesEnabled` or `AutomaticSelfUpdatesEnabled` of the wrong type fails closed (off and locked, reported in Settings),
-so a bad profile cannot leave installs running that the organisation meant to stop. A time that
+and a forced `AutomaticUpdatesEnabled` of false, or an invalid one, also turns off and locks an unmanaged
+`AutomaticSelfUpdatesEnabled`, so a bad profile cannot leave installs running that the organisation meant to stop. A time that
 is not exactly `HH:mm` is ignored and reported, and the user's time or 02:00 applies. It waits
 while installing is blocked or a confirmation is open, and it does not dismiss one. An attacker who can write managed preferences already
 runs as root or controls the Mac's MDM, and gains nothing here that they could not do

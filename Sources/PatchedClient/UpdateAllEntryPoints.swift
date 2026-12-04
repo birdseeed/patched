@@ -28,6 +28,9 @@ public struct UpdateAllMenuState: Equatable, Sendable {
     public let stopEnabled: Bool
     /// A request is waiting for a check; "Cancel" is shown instead of the Update All item.
     public let showsCancelQueued: Bool
+    /// "Won't install 15. The Updates window shows why." when Update All covers fewer updates than the badge
+    /// counts (those needing admin rights, for example). Nil when it covers them all.
+    public var leftOut: String? = nil
 
     static let hidden = UpdateAllMenuState(visible: false, title: "", detail: nil, enabled: false, reason: nil,
                                            progressText: nil, showsStop: false, stopEnabled: false, showsCancelQueued: false)
@@ -65,7 +68,15 @@ extension AppUpdatesController {
         else if installBlocked { reason = String(localized: "Updates are paused. See the Updates window.") }
         return UpdateAllMenuState(visible: true, title: Self.updateAllTitle(installable: count, appStore: store),
                                   detail: Self.updateAllDetail(installable: count, appStore: store), enabled: reason == nil, reason: reason,
-                                  progressText: nil, showsStop: false, stopEnabled: false, showsCancelQueued: false)
+                                  progressText: nil, showsStop: false, stopEnabled: false, showsCancelQueued: false,
+                                  leftOut: Self.updateAllLeftOut(badge: availableUpdateCount, covered: count + store))
+    }
+
+    /// The line under Update All when it covers fewer updates than the badge counts. Nil when it covers them all.
+    static func updateAllLeftOut(badge: Int, covered: Int) -> String? {
+        let left = badge - covered
+        guard left > 0 else { return nil }
+        return String(localized: "Won't install \(left). The Updates window shows why.")
     }
 }
 

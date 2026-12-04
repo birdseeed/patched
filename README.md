@@ -77,7 +77,7 @@ Patched also tells you when a newer Patched release exists. On the same schedule
 
 Patched also tells you when a macOS update is waiting. On the same schedule, and on a plain `patched check`, it makes one more anonymous request, to Apple's public list of OS versions (`gdmf.apple.com/v2/pmv`), with the same plain `Patched/<version>` User-Agent and nothing else. It only counts versions that list your Mac. It also reads `/Library/Preferences/com.apple.SoftwareUpdate.plist`, which needs no network, and uses that on its own when Apple's list cannot be reached. A pinned macOS row at the top of Updates shows the update, and **Open Software Update** opens System Settings, where Apple's own updater installs it. **What's new** and **Security notes** open Apple's own pages in your browser; Patched makes no requests to them. Patched never downloads or installs macOS, and Update All, automatic updates and `patched update` leave the macOS row out. A new major version is shown without notifications; for an update within the version you run, you get one notification, and Settings can remind you every 1, 3 or 7 days (off by default).
 
-Patched can also update itself, normally only when you ask. Next to **Download** there is an **Update** button (and an **Update…** button on the notification). It asks "Update Patched to 0.2.0? Patched will quit and reopen." and does nothing until you confirm. Then it downloads that release's ZIP from GitHub, checks it against an Ed25519 signature made with my release key (the public half is built into Patched), checks the new app's bundle ID, version and code signature, swaps it in for the running Patched, keeps the previous version as a backup, and reopens. If any check fails, the installed Patched is left as it was. If replacing Patched would need administrator rights, it opens the release page instead. Scheduled checks, Update All and the command line never install Patched. The one exception is the opt-in "Also update Patched itself" under automatic updates (see below).
+Patched can also update itself, normally only when you ask. Next to **Download** there is an **Update** button (and an **Update…** button on the notification). It asks "Update Patched to 0.2.0? Patched will quit and reopen." and does nothing until you confirm. Then it downloads that release's ZIP from GitHub, checks it against an Ed25519 signature made with my release key (the public half is built into Patched), checks the new app's bundle ID, version and code signature, swaps it in for the running Patched, keeps the previous version as a backup, and reopens. If any check fails, the installed Patched is left as it was. If replacing Patched would need administrator rights, it opens the release page instead. Scheduled checks, Update All and the command line never install Patched. The one exception is the opt-in "Also update Patched itself", which works with or without automatic app updates (see below).
 
 If you have Patched 0.1.2 or earlier, install 0.1.3 by hand once (see [Install a release](#install-a-release)); from then on Patched offers in-app updates.
 
@@ -107,9 +107,10 @@ failed offline. Updates it leaves out are announced in the usual "updates availa
 notification. You get one summary notification, only when something was updated, failed or
 was skipped because the app was open. Roll back works as for any update.
 
-"Also update Patched itself", directly under it (off by default, and only available while
-automatic updates are on), lets the same daily run update Patched too. It happens after that
-run's app updates have finished and only when nothing else is going on: no other install, roll
+"Also update Patched itself", beside it (off by default), lets the daily run at the same chosen
+time update Patched. It works on its own: with automatic app updates off, the run at that time
+installs no app updates and only updates Patched. With both on, it happens after that run's app
+updates have finished. Either way it happens only when nothing else is going on: no other install, roll
 back, recovery or Self Service install, and no open question. Patched waits until this Mac has
 known about that exact release for at least 24 hours, timed by its own clock from when its
 release check first reported it (no date from GitHub is used), so in practice it is installed
@@ -131,7 +132,10 @@ installs it, and a newer version or a new upload is tried as usual. Pressing Sto
 run also cancels Patched's own update that day. Update All, ordinary checks and the command line still never
 install Patched. Updating Patched by hand works as soon as a version appears, and once, after
 you update Patched by hand, the Updates screen offers to turn this on ("Turn on" or "Not now";
-it is not shown again either way, nor when your organisation manages these settings).
+it is not shown again either way, nor when your organisation manages these settings). Turn on
+ticks only this box; it never turns on automatic app updates. Before 0.5.3 the box only counted while automatic
+updates were on, so on upgrade a tick left over with automatic updates off is cleared once
+rather than switched on.
 
 An organisation sets this with a configuration profile that manages the `im.patched.app`
 preference domain (managed preferences). A minimal payload, with a placeholder UUID to replace:
@@ -164,12 +168,14 @@ Writing to `/Library/Managed Preferences` by hand is for testing only.
 | --- | --- | --- |
 | `AutomaticUpdatesEnabled` | Boolean | `true` turns it on, `false` turns it off. |
 | `AutomaticUpdatesTime` | String | Time of day as `HH:mm`, 24-hour, for example `02:00`. |
-| `AutomaticSelfUpdatesEnabled` | Boolean | `true` also updates Patched itself in the daily run, `false` never does. It only has an effect while automatic updates are on. |
+| `AutomaticSelfUpdatesEnabled` | Boolean | `true` updates Patched itself in the daily run, whether or not automatic app updates are on; `false` never does. |
 
 A managed value locks that control in Settings with "Set by your organisation". A value of the
 wrong type is not used. For `AutomaticUpdatesEnabled` and `AutomaticSelfUpdatesEnabled` that fails
-closed: that setting is off and locked, and Settings says so. Automatic updates turned off by
-the organisation keep Patched's own automatic update off too. A time that is not exactly `HH:mm` (`2:00`, `24:00`
+closed: that setting is off and locked, and Settings says so. When the organisation turns
+automatic updates off (or sets an invalid value) and does not manage `AutomaticSelfUpdatesEnabled`,
+Patched's own automatic update is off and locked too; set `AutomaticSelfUpdatesEnabled` to `true`
+to keep Patched updating itself while app updates stay manual. A time that is not exactly `HH:mm` (`2:00`, `24:00`
 and `02:00:00` are all refused) is ignored: the user's own time, or 02:00, applies and Settings
 says a managed value was ignored. Only values that are forced count, so a plain user default never locks anything.
 See `THREAT-MODEL.md`, "Automatic updates".

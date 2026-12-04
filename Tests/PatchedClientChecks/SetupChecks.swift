@@ -89,27 +89,26 @@ private struct FirstRunManaged: ManagedPreferenceReading {
         let bad = autoSwitch(managed: [AutomaticUpdateSettings.enabledKey: "yes"])
         try expect(!bad.view.switchIsOn && bad.view.switchIsLocked && bad.settings.managedValueIgnored, "Invalid managed value not off, locked and flagged")
     }
-    check("setup: the Patched-itself box sits under the switch, unticked and disabled until automatic updates are on") {
+    check("setup: the Patched-itself box stands on its own, unticked, and works with automatic updates off") {
         let s = autoSwitch()
-        try expect(!s.view.selfBoxIsOn && !s.view.selfBoxIsEnabled, "Box not unticked and disabled with automatic updates off")
+        try expect(!s.view.selfBoxIsOn && s.view.selfBoxIsEnabled, "Box not unticked and enabled with automatic updates off")
         s.view.setSelfBox(true)
-        try expect(!s.store.selfUpdatesEnabled && !s.view.selfBoxIsOn, "Box ticked while automatic updates were off")
+        try expect(s.store.selfUpdatesEnabled && s.view.selfBoxIsOn && !s.view.switchIsOn, "Box could not be ticked, or turned on automatic updates")
         s.view.setSwitch(true)
-        try expect(s.view.selfBoxIsEnabled && !s.view.selfBoxIsOn, "Box not enabled, or ticked, once automatic updates were on")
-        s.view.setSelfBox(true)
-        try expect(s.store.selfUpdatesEnabled && s.settings.selfUpdatesEnabled, "Box did not write to the store Settings reads")
+        try expect(s.view.selfBoxIsEnabled && s.view.selfBoxIsOn, "Automatic updates on changed the box")
         s.view.setSwitch(false)
-        try expect(!s.view.selfBoxIsOn && !s.view.selfBoxIsEnabled, "Box still in effect with automatic updates off")
+        try expect(s.view.selfBoxIsOn && s.view.selfBoxIsEnabled && s.settings.selfUpdatesEnabled, "Automatic updates off turned the box off")
         let managed = autoSwitch(managed: [AutomaticUpdateSettings.enabledKey: true, AutomaticUpdateSettings.selfUpdatesKey: false])
         try expect(!managed.view.selfBoxIsOn && !managed.view.selfBoxIsEnabled, "Managed box not shown off and locked")
+        let orgOff = autoSwitch(managed: [AutomaticUpdateSettings.enabledKey: false])
+        try expect(!orgOff.view.selfBoxIsOn && !orgOff.view.selfBoxIsEnabled, "Automatic updates managed off left the box free")
         let text = code(try source("Sources/PatchedClient/NativeFirstRunView.swift"))
         for token in ["Text(\"Also update Patched itself\")", ".disabled(!selfBoxIsEnabled)", "AutomaticUpdateSettings.selfUpdatesDetailText",
-                      "unless you also tick the box to update Patched itself"] {
+                      "unless you tick the box to update Patched itself, which works on its own"] {
             try expect(text.contains(token), "First-run box wiring absent: \(token)")
         }
-        let switchAt = text.range(of: "Text(\"Install updates automatically\")")?.lowerBound
-        let boxAt = text.range(of: "Text(\"Also update Patched itself\")")?.lowerBound
-        try expect(switchAt != nil && boxAt != nil && switchAt! < boxAt!, "Box is not under the switch")
+        // Not indented under the switch any more.
+        try expect(!text.contains(".padding(.leading, 20)"), "Box still indented under the switch")
     }
     check("setup: the switch caption shows the current time setting") {
         try expect(autoSwitch().view.captionText == "Once a day at 02:00. You can change the time in Settings.", "Default caption: \(autoSwitch().view.captionText)")

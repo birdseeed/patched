@@ -5,7 +5,7 @@ import UpdateInstaller
 import PatchedShell
 @_spi(Testing) import PatchedClient
 
-// "Also update Patched itself": the second opt-in under automatic updates. The setting and its managed override,
+// "Also update Patched itself": an opt-in of its own, beside automatic updates. The setting and its managed override,
 // the 24-hour local soak, when the scheduled run may install Patched (after its app updates, only when idle, never
 // from Update All), what a failure leaves behind, the history line, and the one-time offer after a confirmed
 // self-update. Everything is a fake: no clock, timer, preferences, network, GitHub or real Patched.app.
@@ -31,6 +31,7 @@ private struct SelfManaged: ManagedPreferenceReading {
                                      store: MemoryAutomaticUpdateStore = MemoryAutomaticUpdateStore())
     -> (AutomaticUpdateSettings, MemoryAutomaticUpdateStore) {
     store.enabled = enabled; store.selfUpdatesEnabled = selfUpdates
+    store.selfUpdatesIndependenceMigrated = true
     return (AutomaticUpdateSettings(store: store, managed: ManagedPreferences(reader: SelfManaged(forced: managed))), store)
 }
 
@@ -122,21 +123,35 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
 @MainActor func registerAutomaticSelfUpdateChecks() {
     // MARK: Setting
 
-    check("self automatic: off by default, and only in effect while automatic updates are on") {
+    check("self automatic: off by default, and in effect whenever chosen, with or without automatic updates") {
         let fresh = AutomaticUpdateSettings(store: MemoryAutomaticUpdateStore(), managed: ManagedPreferences(reader: SelfManaged()))
         try expect(!fresh.selfUpdatesChoice && !fresh.selfUpdatesEnabled && !fresh.selfUpdatesLocked, "on by default")
-        try expect(!fresh.canChangeSelfUpdates, "the box can be ticked while automatic updates are off")
+        try expect(fresh.canChangeSelfUpdates, "the box is greyed out while automatic updates are off")
         fresh.setSelfUpdatesEnabled(true)
-        try expect(!fresh.selfUpdatesChoice, "turned on while automatic updates were off")
+        try expect(fresh.selfUpdatesEnabled && !fresh.isEnabled, "could not turn it on with automatic updates off, or it turned them on")
         fresh.setEnabled(true)
-        try expect(fresh.canChangeSelfUpdates && !fresh.selfUpdatesEnabled, "automatic on did not enable the box, or ticked it")
-        fresh.setSelfUpdatesEnabled(true)
-        try expect(fresh.selfUpdatesEnabled, "the box did not turn on")
+        try expect(fresh.selfUpdatesEnabled && fresh.canChangeSelfUpdates, "automatic on changed the box")
         fresh.setEnabled(false)
-        try expect(!fresh.selfUpdatesEnabled && fresh.selfUpdatesChoice, "automatic off left Patched's own updates in effect")
-        // Stored choice on, automatic updates off: not in effect.
-        let (stale, _) = selfSettings(enabled: false, selfUpdates: true)
-        try expect(!stale.selfUpdatesEnabled, "a stored choice works without automatic updates")
+        try expect(fresh.selfUpdatesEnabled && fresh.canChangeSelfUpdates, "automatic off turned Patched's own updates off")
+        fresh.setSelfUpdatesEnabled(false)
+        try expect(!fresh.selfUpdatesEnabled, "the box did not turn off")
+        // Upgrading from 0.5.2: a tick left dormant by automatic updates being off is cleared once, never revived.
+        let upgraded = MemoryAutomaticUpdateStore(); upgraded.enabled = false; upgraded.selfUpdatesEnabled = true
+        let after = AutomaticUpdateSettings(store: upgraded, managed: ManagedPreferences(reader: SelfManaged()))
+        try expect(!after.selfUpdatesEnabled && !upgraded.selfUpdatesEnabled && upgraded.selfUpdatesIndependenceMigrated,
+                   "a dormant tick came alive on upgrade")
+        after.setSelfUpdatesEnabled(true)
+        try expect(AutomaticUpdateSettings(store: upgraded, managed: ManagedPreferences(reader: SelfManaged())).selfUpdatesEnabled,
+                   "the migration ran twice and cleared a new choice")
+        // A tick that was live (automatic updates on, by the user or the organisation) is kept.
+        for (enabled, forced) in [(true, [String: Any]()), (false, [AutomaticUpdateSettings.enabledKey: true] as [String: Any])] {
+            let live = MemoryAutomaticUpdateStore(); live.enabled = enabled; live.selfUpdatesEnabled = true
+            try expect(AutomaticUpdateSettings(store: live, managed: ManagedPreferences(reader: SelfManaged(forced: forced))).selfUpdatesEnabled
+                       && live.selfUpdatesIndependenceMigrated, "a live tick was cleared on upgrade (\(forced))")
+        }
+        // Stored choice on, automatic updates off: in effect.
+        let (stored, _) = selfSettings(enabled: false, selfUpdates: true)
+        try expect(stored.selfUpdatesEnabled && stored.canChangeSelfUpdates, "a stored choice needs automatic updates")
     }
 
     check("self automatic: managed true, false and invalid lock the box; a managed off for automatic updates keeps it off") {
@@ -152,12 +167,20 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
             let (invalid, _) = selfSettings(selfUpdates: true, managed: [AutomaticUpdateSettings.selfUpdatesKey: bad])
             try expect(!invalid.selfUpdatesEnabled && invalid.selfUpdatesLocked && invalid.managedValueIgnored, "invalid \(bad) did not fail closed")
         }
-        // Automatic updates managed off (or invalid) keep it off, even with the box itself forced on.
+        // Automatic updates managed off (or invalid) with the box not managed: fails closed, off and locked.
         for automaticValue in [false, "nope"] as [Any] {
-            let (off, _) = selfSettings(selfUpdates: true, managed: [AutomaticUpdateSettings.enabledKey: automaticValue,
-                                                                    AutomaticUpdateSettings.selfUpdatesKey: true])
-            try expect(!off.selfUpdatesEnabled && !off.canChangeSelfUpdates, "automatic managed \(automaticValue) left it on")
+            let (off, offStore) = selfSettings(selfUpdates: true, managed: [AutomaticUpdateSettings.enabledKey: automaticValue])
+            try expect(!off.selfUpdatesEnabled && off.selfUpdatesLocked && !off.canChangeSelfUpdates, "automatic managed \(automaticValue) left it on")
+            off.setSelfUpdatesEnabled(true)
+            try expect(!off.selfUpdatesEnabled && offStore.selfUpdatesEnabled, "automatic managed \(automaticValue): the locked box changed")
+            // The organisation also manages the box: its own value wins.
+            let (both, _) = selfSettings(selfUpdates: false, managed: [AutomaticUpdateSettings.enabledKey: automaticValue,
+                                                                      AutomaticUpdateSettings.selfUpdatesKey: true])
+            try expect(both.selfUpdatesEnabled && both.selfUpdatesLocked, "automatic managed \(automaticValue), box managed on: \(both.selfUpdatesEnabled)")
         }
+        // Automatic updates managed on leave the box the user's.
+        let (managedOn, _) = selfSettings(enabled: false, selfUpdates: false, managed: [AutomaticUpdateSettings.enabledKey: true])
+        try expect(managedOn.canChangeSelfUpdates && !managedOn.selfUpdatesLocked, "automatic managed on locked the box")
     }
 
     // MARK: Soak
@@ -239,6 +262,52 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
         let r = SelfRig([outcome(app("Alpha"), .upToDate)], now: on(11, 2), settings: s)
         r.rig.scheduler.start(); await r.settle()
         try expect(r.installOrder == ["self-install 0.2.0"], "order: \(r.installOrder)")
+    }
+
+    check("self automatic: with only the box on, the scheduled run installs Patched at the chosen time and no app") {
+        let (s, store) = selfSettings(enabled: false, selfUpdates: true)
+        store.selfReleaseSighting = SelfReleaseSighting(version: "0.2.0", fingerprint: fp("0.2.0"), firstSeen: on(10, 1))
+        let r = SelfRig([outcome(app("Alpha"), .updateAvailable(offer("2.0"))), outcome(app("Bravo"), .updateAvailable(offer("3.0")))],
+                        now: on(11, 2), settings: s)
+        r.rig.scheduler.start(); await r.settle()
+        try expect(r.installOrder == ["self-install 0.2.0"], "order: \(r.installOrder)")
+        try expect(store.lastRunDay == "2026-11-11" && r.selfInstaller.relaunches == 1, "day \(String(describing: store.lastRunDay))")
+        try expect(r.controller.availableUpdateCount == 2, "app updates were touched: \(r.controller.availableUpdateCount)")
+        // The app updates are still announced: the run never attempts them.
+        try expect(r.rig.notifier.posted.first?.count == 2, "app updates went unannounced: \(r.rig.notifier.posted)")
+        // Later checks the same day install nothing.
+        r.rig.clock.advance(UpdateCheckScheduler.interval); try r.rig.timer.fireActive(); await r.settle()
+        try expect(r.installOrder == ["self-install 0.2.0"], "a later check installed: \(r.installOrder)")
+    }
+
+    check("self automatic: with only the box on, nothing installs before the chosen time, and the soak and single attempt still hold") {
+        // Before the time: nothing.
+        let (early, earlyStore) = selfSettings(enabled: false, selfUpdates: true)
+        earlyStore.selfReleaseSighting = SelfReleaseSighting(version: "0.2.0", fingerprint: fp("0.2.0"), firstSeen: on(10, 1))
+        let e = SelfRig(now: on(11, 1), settings: early)
+        e.rig.scheduler.start(); await e.settle()
+        try expect(e.installOrder.isEmpty && earlyStore.lastRunDay == nil, "before the time: \(e.installOrder)")
+        // Under 24 hours: nothing, though the day is spent.
+        let (fresh, freshStore) = selfSettings(enabled: false, selfUpdates: true)
+        freshStore.selfReleaseSighting = SelfReleaseSighting(version: "0.2.0", fingerprint: fp("0.2.0"), firstSeen: on(11, 0))
+        let f = SelfRig(now: on(11, 2), settings: fresh)
+        f.rig.scheduler.start(); await f.settle()
+        try expect(f.installOrder.isEmpty, "installed before the soak: \(f.installOrder)")
+        // Already tried: never again automatically.
+        let (tried, triedStore) = selfSettings(enabled: false, selfUpdates: true)
+        triedStore.selfReleaseSighting = SelfReleaseSighting(version: "0.2.0", fingerprint: fp("0.2.0"), firstSeen: on(10, 1))
+        triedStore.selfUpdateAttempt = SelfReleaseAttempt(version: "0.2.0", fingerprint: fp("0.2.0"))
+        let t = SelfRig(now: on(11, 2), settings: tried)
+        t.rig.scheduler.start(); await t.settle()
+        try expect(t.installOrder.isEmpty, "tried again: \(t.installOrder)")
+    }
+
+    check("self automatic: with only app updates on, the run installs apps and never Patched") {
+        let (s, store) = selfSettings(enabled: true, selfUpdates: false)
+        store.selfReleaseSighting = SelfReleaseSighting(version: "0.2.0", fingerprint: fp("0.2.0"), firstSeen: on(10, 1))
+        let r = SelfRig(now: on(11, 2), settings: s)
+        r.rig.scheduler.start(); await r.settle()
+        try expect(r.installOrder == ["update Alpha quit=false"], "order: \(r.installOrder)")
     }
 
     check("self automatic: Stop during the run's last app also cancels Patched's own update") {
@@ -357,11 +426,12 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
                    "an unfingerprinted sighting counted: \(old.selfInstalls) \(String(describing: store2.selfReleaseSighting))")
     }
 
-    check("self automatic: never with the box off, automatic updates off, or managed off") {
+    check("self automatic: never with the box off, automatic updates managed off, or the box managed off") {
         let cases: [(String, Bool, Bool, [String: Any])] = [
             ("box off", true, false, [:]),
-            ("automatic off", false, true, [:]),
+            ("box off, automatic off", false, false, [:]),
             ("automatic managed off", true, true, [AutomaticUpdateSettings.enabledKey: false]),
+            ("automatic managed invalid", true, true, [AutomaticUpdateSettings.enabledKey: "on"]),
             ("box managed off", true, true, [AutomaticUpdateSettings.selfUpdatesKey: false]),
             ("box managed invalid", true, true, [AutomaticUpdateSettings.selfUpdatesKey: "yes"])]
         for (name, enabled, box, managed) in cases {
@@ -538,8 +608,9 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
         // The reopened copy reads the same store.
         let (reopened, _) = selfSettings(enabled: false, selfUpdates: false, store: store)
         try expect(reopened.showsSelfUpdateNote, "not offered after the confirmed update")
-        try expect(reopened.selfUpdateNoteText.contains("This also turns on automatic updates")
-                   && reopened.selfUpdateNoteAcceptTitle == "Turn on automatic updates", "does not say it turns on automatic updates: \(reopened.selfUpdateNoteText)")
+        try expect(!reopened.selfUpdateNoteText.contains("turns on automatic updates") && reopened.selfUpdateNoteText.contains("only when you choose")
+                   && reopened.selfUpdateNoteAcceptTitle == "Turn on", "says it turns on automatic updates: \(reopened.selfUpdateNoteText)")
+        try expect(!reopened.selfUpdateNoteText.contains("—") && !reopened.selfUpdateNoteText.contains(" - "), "a dash in the offer")
         let text = try paintedText(AppUpdatesView(controller: r.controller, automaticUpdates: reopened))
         try expect(text.contains("Not now") && text.contains("update itself"), "the offer is not on the Updates screen: \(text)")
         reopened.selfUpdateNoteShown()
@@ -599,17 +670,18 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
         }
     }
 
-    check("self offer: Turn on switches on automatic updates and the box; Not now changes nothing; both end it") {
+    check("self offer: Turn on ticks only the box, never automatic app updates; Not now changes nothing; both end it") {
         let pending = MemoryAutomaticUpdateStore(); pending.selfUpdateNotePending = true
         let (accept, store) = selfSettings(enabled: false, selfUpdates: false, store: pending)
-        try expect(accept.showsSelfUpdateNote, "not offered")
+        try expect(accept.showsSelfUpdateNote && accept.selfUpdateNoteAcceptTitle == "Turn on", "not offered")
         accept.acceptSelfUpdateNote()
-        try expect(store.enabled && store.selfUpdatesEnabled && accept.selfUpdatesEnabled, "Turn on did not turn both on")
+        try expect(!store.enabled && !accept.isEnabled && store.selfUpdatesEnabled && accept.selfUpdatesEnabled,
+                   "Turn on: automatic \(store.enabled), self \(store.selfUpdatesEnabled)")
         try expect(!accept.showsSelfUpdateNote && store.selfUpdateNoteDone, "Turn on left the offer")
         // Automatic updates already on: it says so and only ticks the box.
         let onStore = MemoryAutomaticUpdateStore(); onStore.selfUpdateNotePending = true
         let (already, _) = selfSettings(enabled: true, selfUpdates: false, store: onStore)
-        try expect(already.selfUpdateNoteAcceptTitle == "Turn on" && !already.selfUpdateNoteText.contains("This also turns on"), "wording with automatic on")
+        try expect(already.selfUpdateNoteAcceptTitle == "Turn on" && already.selfUpdateNoteText.contains("along with your automatic updates"), "wording with automatic on")
         already.acceptSelfUpdateNote()
         try expect(onStore.selfUpdatesEnabled && onStore.selfUpdateNoteDone, "Turn on with automatic on")
         let noStore = MemoryAutomaticUpdateStore(); noStore.selfUpdateNotePending = true

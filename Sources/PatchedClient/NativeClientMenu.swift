@@ -29,6 +29,9 @@ public struct NativeClientMenuUpdates: Equatable, Sendable {
     public let checkedAt: String?
     /// A second line when some apps could not be checked but updates are still listed.
     public let note: String?
+    /// "plus 8 Patched can't install": listed updates the header leaves out (installer packages turned off,
+    /// unconfirmed sources). The header counts only what the badge counts, so header plus this adds up to the list.
+    public var cannotInstallNote: String? = nil
     public let rows: [Row]
     /// Updates beyond the cap; the menu shows "and N more…" and opens Updates.
     public let moreCount: Int
@@ -68,12 +71,23 @@ extension AppUpdatesController {
         let keptOffline = source.filter { $0.recheckNote != nil }.count
         let stale = source.filter { $0.status == .needsRecheck || $0.status == .pending }.count
         let checkedTime = lastCheckedAt.map(timeFormatter)
+        // The header counts what the badge counts (`availableUpdateCount`); rows Patched can't install are
+        // still listed, and counted on their own line.
+        let actionable = waiting.filter { $0.status == .updateAvailable || $0.status == .appStoreUpdate }.count
+        let cannotInstall = waiting.count - actionable
         let header: String
         var note: String?
+        var cannotInstallNote: String?
         if phase == .checking { header = String(localized: "Checking…") }
         else if !waiting.isEmpty {
             // Apps only: the macOS line, listed above them, is counted on its own.
-            header = waiting.count == 1 ? String(localized: "1 app update") : String(localized: "\(waiting.count) app updates")
+            if actionable == 0 {
+                header = cannotInstall == 1 ? String(localized: "1 update Patched can't install")
+                                            : String(localized: "\(cannotInstall) updates Patched can't install")
+            } else {
+                header = actionable == 1 ? String(localized: "1 app update") : String(localized: "\(actionable) app updates")
+                if cannotInstall > 0 { cannotInstallNote = String(localized: "plus \(cannotInstall) Patched can't install") }
+            }
             if failed > 0 {
                 note = failed == 1 ? String(localized: "Couldn't check \(failed) app") : String(localized: "Couldn't check \(failed) apps")
             } else if keptOffline > 0 {
@@ -94,9 +108,9 @@ extension AppUpdatesController {
         let shown = ordered.prefix(max(0, cap)).map {
             NativeClientMenuUpdates.Row(id: $0.id, name: $0.name, versions: Self.menuVersions($0), note: $0.kindNote)
         }
-        return NativeClientMenuUpdates(header: header, checkedAt: checkedTime, note: note, rows: Array(shown),
-                                       moreCount: max(0, ordered.count - shown.count), selfUpdateText: selfUpdate?.text,
-                                       selfUpdateInstallable: canInstallSelfUpdate, timeFits: timeFits)
+        return NativeClientMenuUpdates(header: header, checkedAt: checkedTime, note: note, cannotInstallNote: cannotInstallNote,
+                                       rows: Array(shown), moreCount: max(0, ordered.count - shown.count),
+                                       selfUpdateText: selfUpdate?.text, selfUpdateInstallable: canInstallSelfUpdate, timeFits: timeFits)
     }
 
     /// Display versions only, from the row's structured fields: "139.0 → 139.0.6053.38" rather than
@@ -291,6 +305,7 @@ extension NativeClientSession {
 
         // One status line: "3 app updates · checked 10:42".
         text("header", list.statusLine)
+        if let cannot = list.cannotInstallNote { text("cannot-install", cannot) }
         if let note = list.note { text("note", note) }
         // The newest recorded run, from memory: opening the menu reads no files. Only when something failed or
         // the run waited and installed nothing; the rows already say which apps are waiting, and History has every run.
@@ -331,6 +346,7 @@ extension NativeClientSession {
                 // The rows already mark App Store updates, so no "1 here, 1 via the App Store" line.
                 command("update-all", all.title, .updateAll, enabled: all.enabled)
                 if let reason = all.reason { text("update-all-reason", reason) }
+                if let left = all.leftOut { text("update-all-left-out", left) }
             }
         }
         separator("actions-separator")

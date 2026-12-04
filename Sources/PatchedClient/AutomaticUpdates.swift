@@ -5,9 +5,11 @@ import UpdateSources
 // Automatic updates at a set time. Off by default. This is the one deliberate exception to "nothing installs
 // until you choose Update". The setting, its managed (MDM) override and the once-a-day timing rule live here;
 // what gets installed is decided by `AppUpdatesController.updateAll(automatic:)`, the same path as Update All.
-// "Also update Patched itself" is a second opt-in under it, also off by default and only in effect while
-// automatic updates are: the scheduled run then installs a Patched release this Mac has known about for at least
-// 24 hours (`SelfUpdateSoak`), through the same signed self-update path as a confirmed click.
+// "Also update Patched itself" is a separate opt-in, also off by default and independent of automatic app updates:
+// at the same chosen time the scheduled run installs a Patched release this Mac has known about for at least
+// 24 hours (`SelfUpdateSoak`), through the same signed self-update path as a confirmed click. With only this on, the
+// run installs no app updates. An organisation that turns automatic updates off (or sets an invalid value) without
+// managing this key turns it off and locks it too.
 
 /// A time of day, hour and minute, with a strict "HH:mm" text form for managed preferences.
 public struct TimeOfDay: Equatable, Sendable {
@@ -117,6 +119,9 @@ public enum SelfUpdateSoak {
     var selfUpdateNotePending: Bool { get set }
     /// The one-time offer has been shown or answered, so it never appears again.
     var selfUpdateNoteDone: Bool { get set }
+    /// Set once the stored "Also update Patched itself" has been checked against the rule before 0.5.3, when it only
+    /// counted while automatic updates were on (see `AutomaticUpdateSettings.init`).
+    var selfUpdatesIndependenceMigrated: Bool { get set }
 }
 
 /// In memory only: fixtures, and any run under the test tripwire.
@@ -129,6 +134,7 @@ public enum SelfUpdateSoak {
     public var selfUpdateAttempt: SelfReleaseAttempt?
     public var selfUpdateNotePending = false
     public var selfUpdateNoteDone = false
+    public var selfUpdatesIndependenceMigrated = false
     public init() {}
 }
 
@@ -145,6 +151,7 @@ public enum SelfUpdateSoak {
     private static let attemptFingerprintKey = "im.patched.automaticSelfUpdateAttemptFingerprint"
     private static let notePendingKey = "im.patched.selfUpdateNotePending"
     private static let noteDoneKey = "im.patched.selfUpdateNoteDone"
+    private static let independenceKey = "im.patched.selfUpdatesIndependenceMigrated"
     private let memory = MemoryAutomaticUpdateStore()
     private var useMemory: Bool { RealStateTripwire.isActive }
     public init() {}
@@ -218,6 +225,10 @@ public enum SelfUpdateSoak {
         get { useMemory ? memory.selfUpdateNoteDone : UserDefaults.standard.bool(forKey: Self.noteDoneKey) }
         set { if useMemory { memory.selfUpdateNoteDone = newValue } else { UserDefaults.standard.set(newValue, forKey: Self.noteDoneKey) } }
     }
+    public var selfUpdatesIndependenceMigrated: Bool {
+        get { useMemory ? memory.selfUpdatesIndependenceMigrated : UserDefaults.standard.bool(forKey: Self.independenceKey) }
+        set { if useMemory { memory.selfUpdatesIndependenceMigrated = newValue } else { UserDefaults.standard.set(newValue, forKey: Self.independenceKey) } }
+    }
 }
 
 /// The effective automatic-update setting: the user's own choice, overridden key by key by a managed value.
@@ -229,7 +240,7 @@ public enum SelfUpdateSoak {
     public static let lockedNote = String(localized: "Set by your organisation")
     public static let invalidNote = String(localized: "Your organisation set a value Patched could not use. An invalid on or off value keeps that setting off. An invalid time is ignored.")
     /// Under "Also update Patched itself", in Settings and first-run setup.
-    public static let selfUpdatesDetailText = String(localized: "Patched installs a new version of itself after that day's app updates, once this Mac has known about it for at least 24 hours, with the same checks as Update Patched. It then quits and reopens.")
+    public static let selfUpdatesDetailText = String(localized: "At the same time each day, after any automatic app updates, Patched installs a new version of itself once this Mac has known about it for at least 24 hours, with the same checks as Update Patched. It then quits and reopens. This works whether or not app updates are automatic.")
 
     @Published public private(set) var isEnabled = false
     @Published public private(set) var time = TimeOfDay.default
@@ -250,6 +261,12 @@ public enum SelfUpdateSoak {
     public init(store: any AutomaticUpdateStoring, managed: ManagedPreferences) {
         self.store = store; self.managed = managed
         refresh()
+        // Once, on the first run of a Patched where the box works on its own: a stored tick that was dormant because
+        // automatic updates were off would otherwise start installing Patched with no new choice. Clear it.
+        if !store.selfUpdatesIndependenceMigrated {
+            if store.selfUpdatesEnabled && !isEnabled { store.selfUpdatesEnabled = false; refresh() }
+            store.selfUpdatesIndependenceMigrated = true
+        }
     }
 
     public static func system() -> AutomaticUpdateSettings {
@@ -274,6 +291,9 @@ public enum SelfUpdateSoak {
         case .value(let flag): selfUpdatesChoice = flag; selfUpdatesLocked = true
         // Fails closed, as for automatic updates: off and locked.
         case .invalid: selfUpdatesChoice = false; selfUpdatesLocked = true; ignored = true
+        // Not managed itself, but the organisation turned automatic updates off (or set an invalid value): fails closed,
+        // off and locked, so a Mac they meant to keep still never installs anything at the scheduled time.
+        case .notManaged where enabledLocked && !isEnabled: selfUpdatesChoice = false; selfUpdatesLocked = true
         case .notManaged: selfUpdatesChoice = store.selfUpdatesEnabled; selfUpdatesLocked = false
         }
         managedValueIgnored = ignored
@@ -281,17 +301,16 @@ public enum SelfUpdateSoak {
         showsSelfUpdateNote = offer && selfUpdateNoteEligible
     }
 
-    /// "Also update Patched itself" in effect: chosen, and automatic updates are on. Automatic updates turned off,
-    /// by the user or by an organisation (including an invalid managed value), always turn this off too.
-    public var selfUpdatesEnabled: Bool { isEnabled && selfUpdatesChoice }
-    /// The box can be changed only while automatic updates are on and no organisation manages it.
-    public var canChangeSelfUpdates: Bool { isEnabled && !selfUpdatesLocked }
+    /// "Also update Patched itself" in effect: chosen (by the user or an organisation), whether or not automatic app
+    /// updates are on. An organisation turning automatic updates off without managing this key turns it off too.
+    public var selfUpdatesEnabled: Bool { selfUpdatesChoice }
+    /// The setting can be changed whenever no organisation manages it (see `refresh` for the fail-closed case).
+    public var canChangeSelfUpdates: Bool { !selfUpdatesLocked }
 
-    /// A user change to "Also update Patched itself". Ignored while managed, and it can only be turned on while
-    /// automatic updates are on.
+    /// A user change to "Also update Patched itself". Ignored while managed.
     public func setSelfUpdatesEnabled(_ on: Bool) {
         refresh()
-        guard !selfUpdatesLocked, !on || isEnabled else { return }
+        guard !selfUpdatesLocked else { return }
         store.selfUpdatesEnabled = on; refresh()
     }
 
@@ -324,9 +343,9 @@ public enum SelfUpdateSoak {
     // MARK: The one-time offer after a confirmed self-update
 
     /// Offered only while it would change something the user may change: "Also update Patched itself" is off and
-    /// not managed, and automatic updates are not turned off by an organisation.
+    /// not locked (an organisation turning automatic updates off locks it too).
     public var selfUpdateNoteEligible: Bool {
-        !selfUpdatesEnabled && !selfUpdatesLocked && !(enabledLocked && !isEnabled)
+        !selfUpdatesEnabled && !selfUpdatesLocked
     }
 
     /// Called just before a confirmed self-update reopens Patched. Never again once the offer was shown or answered.
@@ -342,21 +361,18 @@ public enum SelfUpdateSoak {
         store.selfUpdateNoteDone = true; store.selfUpdateNotePending = false
     }
 
-    /// The offer's words. When automatic updates are off, it says that Turn on switches them on too.
+    /// The offer's words. Turning it on changes only Patched's own updates, never automatic app updates.
     public var selfUpdateNoteText: String {
         isEnabled ? String(localized: "Patched can update itself next time, along with your automatic updates.")
-                  : String(localized: "Patched can update itself next time. This also turns on automatic updates, which install app updates once a day at \(time.string).")
+                  : String(localized: "Patched can update itself at \(time.string) each day. Your apps still update only when you choose.")
     }
-    public var selfUpdateNoteAcceptTitle: String {
-        isEnabled ? String(localized: "Turn on") : String(localized: "Turn on automatic updates")
-    }
+    public var selfUpdateNoteAcceptTitle: String { String(localized: "Turn on") }
 
-    /// Turn on: automatic updates (if they are off and may be changed) and "Also update Patched itself", through the
-    /// same setters as Settings, so a managed value still wins. Either answer ends the offer for good.
+    /// Turn on: "Also update Patched itself" only, through the same setter as Settings, so a managed value still
+    /// wins. Automatic app updates are left as they are. Either answer ends the offer for good.
     public func acceptSelfUpdateNote() {
         refresh()
         guard showsSelfUpdateNote else { return }
-        if !isEnabled { setEnabled(true) }
         setSelfUpdatesEnabled(true)
         endSelfUpdateNote()
     }

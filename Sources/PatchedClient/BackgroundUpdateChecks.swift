@@ -241,7 +241,7 @@ public enum LoginItemStatus: Equatable, Sendable {
         }
         // The updates an automatic run is about to attempt are not announced (its summary follows). Every other
         // update, including ones the run leaves out, is announced as usual.
-        let attempted = automaticRunWouldStart() ? controller.automaticallyInstallableKeys : []
+        let attempted = automaticRunWouldStart() && automatic?.isEnabled == true ? controller.automaticallyInstallableKeys : []
         if outcome == .succeeded {
             settle(notify: mine, unannounced: attempted)
             pendingSelfSettle = mine; settleSelfUpdateWhenReady()
@@ -252,11 +252,12 @@ public enum LoginItemStatus: Equatable, Sendable {
 
     // MARK: Automatic updates
 
-    /// Setting on, chosen time reached (within 6 hours and before midnight), none yet today, and the last check was not mostly offline.
+    /// Automatic updates or "Also update Patched itself" in effect (either is enough), chosen time reached (within
+    /// 6 hours and before midnight), none yet today, and the last check was not mostly offline.
     private func automaticRunWouldStart() -> Bool {
         guard let automatic else { return false }
         automatic.refresh()
-        return automatic.isEnabled && !controller.lastCheckMostlyOffline
+        return (automatic.isEnabled || automatic.selfUpdatesEnabled) && !controller.lastCheckMostlyOffline
             && AutomaticUpdateSchedule.isDue(now: now(), time: automatic.time, lastRunDay: automatic.lastRunDay, calendar: calendar)
     }
 
@@ -282,6 +283,8 @@ public enum LoginItemStatus: Equatable, Sendable {
         // Recorded as the run starts, so a relaunch the same day, or a second check, never runs it again.
         automatic.lastRunDay = AutomaticUpdateSchedule.dayKey(now(), calendar: calendar)
         automaticRunGeneration = controller.checkGeneration
+        // Only "Also update Patched itself" is on: no app is installed, and Patched's own update follows at once.
+        guard automatic.isEnabled else { automaticRunEnded(); return }
         let notifier = summaryNotifier, controller = controller
         let started = controller.updateAll(only: nil, askInWindow: false, automatic: true) { summary in
             // Quiet when nothing was installed, failed or skipped for being open.
@@ -296,7 +299,8 @@ public enum LoginItemStatus: Equatable, Sendable {
 
     // MARK: Patched itself (opt-in)
 
-    /// Today's automatic run has finished its app updates and nothing is working: Patched's own update may follow.
+    /// Today's automatic run has finished its app updates (or had none to do, with only "Also update Patched itself"
+    /// on) and nothing is working: Patched's own update may follow.
     private func automaticRunEnded() {
         guard started else { return }
         automaticSelfUpdateOwed = true
@@ -316,7 +320,7 @@ public enum LoginItemStatus: Equatable, Sendable {
     }
 
     /// Installs Patched's own release after today's automatic run, at most once per run. Only with "Also update
-    /// Patched itself" in effect (automatic updates on too), when the release lookup of the check this run came from
+    /// Patched itself" in effect (with or without automatic app updates), when the release lookup of the check this run came from
     /// answered `.newer` (a failed lookup never falls back to an earlier offer), with a signed zip whose content has a
     /// fingerprint, that exact version and fingerprint known here for at least 24 hours and not tried automatically
     /// before, and nothing else going on.
@@ -545,8 +549,15 @@ var runsFromAppBundle: Bool {
 /// running process's own code signature) cannot register: it is `.needsDeveloperID` unless the service says it
 /// is already registered (for example by an earlier signed copy), in which case that is shown and it can
 /// still be turned off.
+///
+/// macOS reports `.notFound` for a signed app that has simply never been registered. For a Team ID signed copy
+/// directly inside /Applications or ~/Applications that is read as `.notRegistered`, so the toggle works; if
+/// `register()` then fails, the controller shows why. Anywhere else (an App Translocation path, a disk image,
+/// Downloads) `.notFound` stays and the toggle stays greyed out.
 @MainActor public final class SystemLoginItem: LoginItemControlling {
     private let inAppBundle: () -> Bool
+    private let bundleURL: () -> URL
+    private let homeDirectory: () -> URL
     private let readTeamID: () -> String?
     private let service: any MainAppServicing
     private var cachedSigned: Bool?
@@ -554,12 +565,30 @@ var runsFromAppBundle: Bool {
     /// Production: this process's own bundle and signature, and `SMAppService.mainApp`.
     public convenience init() {
         self.init(inAppBundle: { runsFromAppBundle },
+                  bundleURL: { Bundle.main.bundleURL },
                   teamID: { RunningCodeSignature.teamID() },
                   service: SystemMainAppService())
     }
 
-    @_spi(Testing) public init(inAppBundle: @escaping () -> Bool, teamID: @escaping () -> String?, service: any MainAppServicing) {
-        self.inAppBundle = inAppBundle; self.readTeamID = teamID; self.service = service
+    /// `bundleURL` and `homeDirectory` default to this process's own bundle and home folder.
+    @_spi(Testing) public init(inAppBundle: @escaping () -> Bool,
+                               bundleURL: @escaping () -> URL = { Bundle.main.bundleURL },
+                               homeDirectory: @escaping () -> URL = { FileManager.default.homeDirectoryForCurrentUser },
+                               teamID: @escaping () -> String?, service: any MainAppServicing) {
+        self.inAppBundle = inAppBundle; self.bundleURL = bundleURL; self.homeDirectory = homeDirectory
+        self.readTeamID = teamID; self.service = service
+    }
+
+    /// Whether `bundle` sits directly inside /Applications or `home`/Applications, after resolving symlinks.
+    /// An App Translocation copy never does: it runs from a randomised read-only path under /private/var.
+    @_spi(Testing) nonisolated public static func isInstalledLocation(_ bundle: URL, home: URL) -> Bool {
+        let resolved = bundle.resolvingSymlinksInPath().standardizedFileURL
+        guard resolved.pathExtension == "app", !resolved.path.contains("/AppTranslocation/") else { return false }
+        let folder = resolved.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+        let installed = [URL(fileURLWithPath: "/Applications", isDirectory: true),
+                         home.appendingPathComponent("Applications", isDirectory: true)]
+            .map { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+        return installed.contains(folder)
     }
 
     /// Whether the running app's own signature carries a Team ID. Read once: it cannot change while it runs.
@@ -572,7 +601,12 @@ var runsFromAppBundle: Bool {
 
     public var status: LoginItemStatus {
         guard inAppBundle() else { return .notFound }
-        if isTeamSigned { return service.status }
+        if isTeamSigned {
+            let state = service.status
+            // Never registered, not missing: let the toggle try, and let a failed register() say why.
+            if state == .notFound, Self.isInstalledLocation(bundleURL(), home: homeDirectory()) { return .notRegistered }
+            return state
+        }
         let registered = service.status
         return registered == .enabled || registered == .requiresApproval ? registered : .needsDeveloperID
     }

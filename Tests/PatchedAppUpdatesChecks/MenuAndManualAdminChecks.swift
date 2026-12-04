@@ -208,7 +208,16 @@ final class FakeVerifier: CodeVerifying, @unchecked Sendable {
         await runCheck(controller)
         await runOperation(controller) { controller.update(id: "/Fake/Admin.app") }   // learns that it needs admin rights
         let menu = controller.menuUpdates()
-        try expect(menu.header == "11 app updates", "header: \(menu.header)")
+        try expect(menu.header == "11 app updates" && menu.header == "\(controller.availableUpdateCount) app updates" && menu.cannotInstallNote == nil,
+                   "header: \(menu.header) badge: \(controller.availableUpdateCount)")
+        // Update All covers 9 here and 1 App Store; the admin update is left out and the menu says so.
+        try expect(controller.updateAllMenu.title == "Update All (10)" && controller.updateAllMenu.leftOut == "Won't install 1. The Updates window shows why.",
+                   "Update All: \(controller.updateAllMenu)")
+        let session = NativeClientSession(navigation: ShellNavigation(destination: .support), appUpdates: controller, urlOpener: RecordingOpener())
+        let items = session.menuItems
+        let allIndex = try items.firstIndex { $0.action == .updateAll }.unwrap()
+        try expect(items[allIndex + 1].id == "update-all-left-out" && items[allIndex + 1].kind == .text
+                   && items[allIndex + 1].title == "Won't install 1. The Updates window shows why.", "left out row: \(items[allIndex + 1])")
         // Ordinary updates by name, then the one that needs admin, then App Store; the cap cuts from the end.
         try expect(menu.rows.map(\.name) == ["Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel"], "rows: \(menu.rows.map(\.name))")
         try expect(menu.moreCount == 3 && menu.rows.count == NativeClientMenuUpdates.rowCap, "cap: \(menu.rows.count) more \(menu.moreCount)")
@@ -259,7 +268,24 @@ final class FakeVerifier: CodeVerifying, @unchecked Sendable {
             outcome(app("Charlie"), .updateAvailable(offer("3.0", source: .homebrewCask(token: "charlie"))), source: .homebrewCask(token: "charlie"), low: true)])
         await runCheck(mixed)
         let menu = mixed.menuUpdates(timeFormatter: clock)
-        try expect(menu.header == "3 app updates" && menu.note == "Couldn't check 1 app" && menu.checkedAt == "10:42", "mixed: \(menu.header) / \(String(describing: menu.note))")
+        // The header counts what the badge counts; package and unconfirmed updates are listed and counted on their own line.
+        try expect(menu.header == "1 app update" && menu.header == "\(mixed.availableUpdateCount) app update"
+                   && menu.cannotInstallNote == "plus 2 Patched can't install" && menu.note == "Couldn't check 1 app" && menu.checkedAt == "10:42",
+                   "mixed: \(menu.header) / \(String(describing: menu.cannotInstallNote)) / \(String(describing: menu.note))")
+        try expect(menu.rows.count + menu.moreCount == mixed.availableUpdateCount + 2, "rows don't add up: \(menu.rows.count) + \(menu.moreCount)")
+        let mixedItems = NativeClientSession(navigation: ShellNavigation(destination: .support), appUpdates: mixed, urlOpener: RecordingOpener()).menuItems
+        try expect(mixedItems.map(\.id).prefix(3) == ["header", "cannot-install", "note"]
+                   && mixedItems[1].title == "plus 2 Patched can't install", "items: \(mixedItems.map(\.id))")
+        // Update All covers the one update the badge counts, so no line under it.
+        try expect(mixed.updateAllMenu.title == "Update All (1)" && mixed.updateAllMenu.leftOut == nil && !mixedItems.contains { $0.id == "update-all-left-out" },
+                   "left out: \(String(describing: mixed.updateAllMenu.leftOut))")
+        // Only updates Patched can't install: the header says so, the badge is empty and there is no "plus" line.
+        let onlyUnsupported = makeController(outcomes: [outcome(app("Delta"), .updateAvailable(offer("4.0", format: .pkg))),
+            outcome(app("Charlie"), .updateAvailable(offer("3.0", source: .homebrewCask(token: "charlie"))), source: .homebrewCask(token: "charlie"), low: true)])
+        await runCheck(onlyUnsupported)
+        let unsupported = onlyUnsupported.menuUpdates(timeFormatter: clock)
+        try expect(unsupported.header == "2 updates Patched can't install" && unsupported.cannotInstallNote == nil && unsupported.rows.count == 2
+                   && onlyUnsupported.availableUpdateCount == 0, "unsupported only: \(unsupported.header) \(String(describing: unsupported.cannotInstallNote))")
         try expect(menu.rows.map(\.name) == ["Bravo", "Charlie", "Delta"] && menu.rows[0].note == nil
                    && menu.rows[1].note == "Unconfirmed" && menu.rows[2].note == "Installer package", "rows: \(menu.rows)")
         // The catalogue is unreadable and nothing has been checked.
