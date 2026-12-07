@@ -170,6 +170,12 @@ public struct AppsListView: View {
             if let notice = revealNotice {
                 Text(verbatim: notice).font(.callout).foregroundStyle(.secondary)
             }
+            if let report = controller.reportNotice {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: report).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button("Dismiss") { controller.dismissReportNotice() }.buttonStyle(.link).font(.callout)
+                }
+            }
             HStack(spacing: 12) {
                 TextField("Search by name or bundle ID", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
                 Picker("Show", selection: Binding(get: { activeFilter }, set: { filter = $0 })) {
@@ -297,6 +303,10 @@ private struct AppsListRowView: View {
         }
         if controller.canIgnore(row) { Button("Hide") { controller.ignore(id: row.id) } }
         if controller.canStopIgnoring(row) { Button("Unhide") { controller.stopIgnoring(id: row.id) } }
+        if controller.offersMissingAppReport(row) {
+            Divider()
+            Button("Report Missing App…") { controller.reportMissingApp(id: row.id) }.disabled(!controller.canReportMissingApp(row))
+        }
     }
 }
 

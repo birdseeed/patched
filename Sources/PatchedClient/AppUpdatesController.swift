@@ -123,6 +123,9 @@ public typealias AppUpdateCatalogueProbe = @Sendable () -> String?
 /// Adds (`ignored` true) or removes the catalogue's ignore entry for a bundle ID. Throws a `CatalogueError` with a
 /// message for the user when the catalogue cannot be changed safely.
 public typealias AppUpdateCatalogueEdit = @Sendable (_ bundleID: String, _ ignored: Bool) throws -> Void
+/// Rescans one app on disk and returns the checker's reasoning for it (`patched check --explain`); nil when the app
+/// is no longer there. Used only by a click on Report Missing App.
+public typealias AppUpdateExplain = @Sendable (String) async throws -> [String]?
 
 extension InstalledApp {
     /// The one mapping from an inventory observation, shared by the app and the command line.
@@ -718,6 +721,17 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         controller.setupProbe = { state.problem }
         controller.installerState = state
         controller.urlOpener = WorkspaceURLOpener()
+        controller.explainApp = { path in
+            let live = try checker()
+            guard let scanned = await rescan(path) else { return nil }
+            return await live.explain(scanned.app).1
+        }
+        controller.copyToClipboard = { text in
+            if RealStateTripwire.isActive { return false }
+            NSPasteboard.general.clearContents()
+            return NSPasteboard.general.setString(text, forType: .string)
+        }
+        controller.reportPatchedVersion = runningVersion
         controller.macOSHiding = DefaultsMacOSUpdateHiding()
         // Patched's own release lookup: never under the test tripwire, and only for an installed build that
         // knows its version.
@@ -1522,6 +1536,70 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         }
     }
 
+    // MARK: Report Missing App
+
+    /// Explains one app for a missing-app report. nil (fixtures): the report says the reasoning is not available.
+    @_spi(Testing) public var explainApp: AppUpdateExplain?
+    /// Copies a report to the clipboard; false when nothing was copied. `live()` sets the real pasteboard.
+    @_spi(Testing) public var copyToClipboard: @MainActor (String) -> Bool = { _ in false }
+    /// Where reports are filed. nil: the report is only copied.
+    @_spi(Testing) public var reportRepository: URL? = PublicLinks.repository
+    /// The Patched and macOS versions a report names. `live()` sets Patched's.
+    @_spi(Testing) public var reportPatchedVersion: String?
+    @_spi(Testing) public var reportMacOSVersion: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+    }()
+    /// What the last Report Missing App click did, for the Applications screen. Cleared by dismissing it.
+    @Published public private(set) var reportNotice: String?
+    public func dismissReportNotice() { reportNotice = nil }
+
+    /// Rows whose menu has Report Missing App: no update source was found, or only an unconfirmed one. Never
+    /// Patched itself, a hidden app, an App Store app, or an app the catalogue already knows is updated elsewhere.
+    public func offersMissingAppReport(_ row: AppUpdateRow) -> Bool {
+        guard !row.isPatchedItself, !row.isIgnored, row.outcome?.app.isAppStore != true else { return false }
+        switch row.status {
+        case .noSource: return row.outcome?.noSourceReason == .noPublicFeed
+        case .notInstallable: return row.outcome?.lowConfidence == true && row.outcome?.edSignatureBlock == nil
+        default: return false
+        }
+    }
+    public func canReportMissingApp(_ row: AppUpdateRow) -> Bool {
+        offersMissingAppReport(row) && row.activity == .idle && reportTask == nil
+    }
+    private var reportTask: Task<Void, Never>?
+
+    /// A click on Report Missing App: explains the app afresh, copies the report, and opens a pre-filled issue on
+    /// the public repository for the person to read and submit. Patched sends nothing itself.
+    public func reportMissingApp(id: String) {
+        guard let row = row(id: id), canReportMissingApp(row) else { return }
+        let explain = explainApp, opener = urlOpener, repository = reportRepository
+        let name = row.name, path = row.path, bundleID = row.bundleID, version = row.installedVersion
+        let status = row.status == .noSource ? "no update source found" : "unconfirmed match (\(row.source))"
+        let patched = reportPatchedVersion, macOS = reportMacOSVersion
+        reportNotice = nil
+        reportTask = Task { [weak self] in
+            var trace: [String]?
+            if let explain { trace = (try? await explain(path)) ?? nil }
+            guard let self else { return }
+            defer { self.reportTask = nil }
+            let report = MissingAppReport.make(name: name, path: path, bundleID: bundleID, version: version, status: status,
+                                               trace: trace, patchedVersion: patched, macOSVersion: macOS)
+            let copied = self.copyToClipboard(report.clipboardText)
+            let opened = repository.flatMap { report.issueURL(repository: $0) }.map { opener.open($0) } ?? false
+            switch (opened, copied) {
+            case (true, true):
+                self.reportNotice = String(localized: "A report for \(name) is open in your browser. It's also copied, so you can email it to hello@patched.im instead.")
+            case (true, false):
+                self.reportNotice = String(localized: "A report for \(name) is open in your browser.")
+            case (false, true):
+                self.reportNotice = String(localized: "A report for \(name) is copied. Paste it into an email to hello@patched.im.")
+            case (false, false):
+                self.reportNotice = String(localized: "Couldn't open or copy a report for \(name). Email hello@patched.im with the app's name.")
+            }
+        }
+    }
+
     /// Identity of a row's current offer, as a notification advertises it.
     func updateKey(of row: AppUpdateRow) -> String {
         var build = ""
@@ -1600,6 +1678,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         await checkTask?.value
         await operation?.value
         await openTask?.value
+        await reportTask?.value
         await selfApplyTask?.value
         await macOSApplyTask?.value
         await selfInstallTask?.value
