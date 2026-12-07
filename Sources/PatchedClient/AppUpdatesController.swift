@@ -1536,6 +1536,68 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         }
     }
 
+    /// Identity of a row's current offer, as a notification advertises it.
+    func updateKey(of row: AppUpdateRow) -> String {
+        var build = ""
+        if case .updateAvailable(let offer)? = row.outcome?.result { build = offer.buildVersion ?? "" }
+        return AvailableUpdate(path: row.path, name: row.name, version: row.latestVersion ?? "?", build: build).key
+    }
+
+    /// Stops Update All after the app currently being installed; an install already begun is never interrupted.
+    public func stopUpdateAll() {
+        cancelQueuedUpdateAll()
+        guard updateAllProgress != nil else { return }
+        stopRequested = true; updateAllProgress?.stopping = true
+    }
+
+    /// A click on Roll back. With admin updates on, an app that needs admin rights is rolled back through
+    /// macOS's prompt; a user-replaceable one never prompts.
+    public func rollBack(id: String) {
+        guard let row = row(id: id), canRollBack(row) else { return }
+        launch { await self.performRollback(path: id, quit: false) }
+    }
+
+    /// Whether a click on this row's Update may pass admin consent: only for the part that is switched on.
+    private func mayUseAdmin(_ row: AppUpdateRow) -> Bool {
+        switch row.privilege {
+        case .standard: return false
+        case .admin: return adminUpdatesEnabled
+        case .installer, .vendorPackage: return packageUpdatesEnabled
+        }
+    }
+
+    /// The Done button while Apple's Installer is open: Patched then checks what was installed.
+    public func finishInstaller() { currentAdmin?.userFinishedInstaller() }
+
+    public func recover() {
+        guard !isWorking, phase == .idle else { return }
+        launch { await self.performRecover(quit: false) }
+    }
+
+    /// Acts only if the confirmation is still the one raised for the current state of the same row.
+    public func confirmQuit() {
+        guard let pending = pendingQuit, !isWorking, phase == .idle, pending.epoch == epoch else { pendingQuit = nil; return }
+        pendingQuit = nil
+        switch pending.action {
+        case .update:
+            guard let row = row(id: pending.path), canUpdate(row), row.installedVersion == pending.installedVersion else { return }
+            let admin = mayUseAdmin(row)
+            let start = beginRun()
+            launch {
+                let step = await self.performUpdate(path: pending.path, quit: true, interactive: false, admin: admin, cancellable: true)
+                self.recordRun(start, trigger: .singleApp, items: [self.historyItem(path: pending.path, before: row, step)])
+            }
+        case .rollback:
+            guard let row = row(id: pending.path), canRollBack(row), row.installedVersion == pending.installedVersion else { return }
+            launch { await self.performRollback(path: pending.path, quit: true) }
+        case .recover:
+            launch { await self.performRecover(quit: true) }
+        case .updateOpen:
+            quitAndUpdate(paths: pending.paths)
+        }
+    }
+    public func cancelQuit() { pendingQuit = nil }
+
     // MARK: Report Missing App
 
     /// Explains one app for a missing-app report. nil (fixtures): the report says the reasoning is not available.
@@ -1599,68 +1661,6 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             }
         }
     }
-
-    /// Identity of a row's current offer, as a notification advertises it.
-    func updateKey(of row: AppUpdateRow) -> String {
-        var build = ""
-        if case .updateAvailable(let offer)? = row.outcome?.result { build = offer.buildVersion ?? "" }
-        return AvailableUpdate(path: row.path, name: row.name, version: row.latestVersion ?? "?", build: build).key
-    }
-
-    /// Stops Update All after the app currently being installed; an install already begun is never interrupted.
-    public func stopUpdateAll() {
-        cancelQueuedUpdateAll()
-        guard updateAllProgress != nil else { return }
-        stopRequested = true; updateAllProgress?.stopping = true
-    }
-
-    /// A click on Roll back. With admin updates on, an app that needs admin rights is rolled back through
-    /// macOS's prompt; a user-replaceable one never prompts.
-    public func rollBack(id: String) {
-        guard let row = row(id: id), canRollBack(row) else { return }
-        launch { await self.performRollback(path: id, quit: false) }
-    }
-
-    /// Whether a click on this row's Update may pass admin consent: only for the part that is switched on.
-    private func mayUseAdmin(_ row: AppUpdateRow) -> Bool {
-        switch row.privilege {
-        case .standard: return false
-        case .admin: return adminUpdatesEnabled
-        case .installer, .vendorPackage: return packageUpdatesEnabled
-        }
-    }
-
-    /// The Done button while Apple's Installer is open: Patched then checks what was installed.
-    public func finishInstaller() { currentAdmin?.userFinishedInstaller() }
-
-    public func recover() {
-        guard !isWorking, phase == .idle else { return }
-        launch { await self.performRecover(quit: false) }
-    }
-
-    /// Acts only if the confirmation is still the one raised for the current state of the same row.
-    public func confirmQuit() {
-        guard let pending = pendingQuit, !isWorking, phase == .idle, pending.epoch == epoch else { pendingQuit = nil; return }
-        pendingQuit = nil
-        switch pending.action {
-        case .update:
-            guard let row = row(id: pending.path), canUpdate(row), row.installedVersion == pending.installedVersion else { return }
-            let admin = mayUseAdmin(row)
-            let start = beginRun()
-            launch {
-                let step = await self.performUpdate(path: pending.path, quit: true, interactive: false, admin: admin, cancellable: true)
-                self.recordRun(start, trigger: .singleApp, items: [self.historyItem(path: pending.path, before: row, step)])
-            }
-        case .rollback:
-            guard let row = row(id: pending.path), canRollBack(row), row.installedVersion == pending.installedVersion else { return }
-            launch { await self.performRollback(path: pending.path, quit: true) }
-        case .recover:
-            launch { await self.performRecover(quit: true) }
-        case .updateOpen:
-            quitAndUpdate(paths: pending.paths)
-        }
-    }
-    public func cancelQuit() { pendingQuit = nil }
 
     /// Re-reads backups, unfinished and unreadable journals, and whether the catalogue can be loaded.
     public func refreshInstallerState() async {
