@@ -53,10 +53,22 @@ restore data.
 - Sparkle EdDSA public keys shipped inside installed apps.
 - The update feeds (Sparkle, Electron, Homebrew), but only to say where to
   download from. Everything they say is checked against the above.
-- The built-in feed list (a few Sparkle feeds compiled into Patched, for apps that
-  pin a Sparkle key but set their feed at runtime). An entry only locates a feed:
-  the Team ID and the app's EdDSA key are still enforced, so a wrong or hostile
-  entry cannot install anything the app's own pins reject.
+- The curated catalogue: per-app sources (Sparkle, Electron or a Homebrew cask), apps
+  with no update of their own, and developer package routes. A baseline is compiled into
+  Patched. At most once a day `catalogue/catalogue.json` and its `.sig` are fetched from
+  `raw.githubusercontent.com` (256 KB cap, single anonymous GET each, no user data) and
+  used only if the Ed25519 signature verifies against the release key built into Patched,
+  over `patched-catalogue-v1\n` followed by the file's bytes (so a release signature and a
+  catalogue signature can never stand in for each other); it has not expired; and its
+  serial is not lower than the last accepted one (no replay of an older signed file).
+  Decoding is strict (unknown keys, duplicates, non-https URLs, a package route outside
+  `/Applications` or without a 10-character Team ID are refused). The cached copy is
+  verified again on every read. An entry only locates a feed, cask or package: the Team
+  ID, notarisation, the app's EdDSA key and a package's Distribution and installer
+  signature are still enforced, so a wrong or hostile entry cannot install anything the
+  app's own pins reject. The worst a hostile signed catalogue can do is point an app at a
+  wrong but correctly signed source, or hide an app's updates as "updated elsewhere"; the
+  user's `catalogue.json` overrides any entry.
 - Apple's public App Store lookup (https, size-capped, strictly parsed), only to
   report a newer version of a Mac App Store app. It sends those apps' bundle IDs to
   Apple and nobody else, and its answer can never install anything (`app_store_managed`).

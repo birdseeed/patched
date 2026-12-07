@@ -147,7 +147,9 @@ var runtimeLocations: InstallerLocations {
 
 let fetcher = URLSessionFetcher()
 @MainActor func makeChecker() -> UpdateChecker {
-    UpdateChecker(fetcher: fetcher, caskIndex: CaskIndexProvider(fetcher: fetcher, cacheDirectory: URL(fileURLWithPath: runtimeLocations.downloads).deletingLastPathComponent()), catalogue: loadCatalogue())
+    let cache = URL(fileURLWithPath: runtimeLocations.downloads).deletingLastPathComponent()
+    return UpdateChecker(fetcher: fetcher, caskIndex: CaskIndexProvider(fetcher: fetcher, cacheDirectory: cache), catalogue: loadCatalogue(),
+                         curated: CuratedCatalogueProvider(fetcher: fetcher, cacheDirectory: cache))
 }
 
 /// An app path, or a bundle ID looked up in the applications root (or /Applications and ~/Applications).

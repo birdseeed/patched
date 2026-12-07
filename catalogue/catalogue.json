@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "serial": 1,
+  "expires": "2027-06-30T00:00:00Z",
+  "apps": [
+    {
+      "bundleID": "com.openai.codex",
+      "note": "ChatGPT: pins a Sparkle key but sets its feed at runtime",
+      "source": { "sparkle": "https://persistent.oaistatic.com/codex-app-prod/appcast.xml" }
+    },
+    {
+      "bundleID": "com.mitchellh.ghostty",
+      "note": "Ghostty: pins a Sparkle key but sets its feed at runtime",
+      "source": { "sparkle": "https://release.files.ghostty.org/appcast.xml" }
+    },
+    {
+      "bundleID": "com.google.Chrome",
+      "note": "Developer ID Installer: Google LLC (EQHXZ8M8AV), notarised, about 280 MB",
+      "vendorPackage": {
+        "url": "https://dl.google.com/dl/chrome/mac/universal/stable/gcem/GoogleChrome.pkg",
+        "maxBytes": 1073741824,
+        "installPath": "/Applications/Google Chrome.app",
+        "teamID": "EQHXZ8M8AV"
+      }
+    },
+    {
+      "bundleID": "com.apple.IconComposer",
+      "note": "Apple's Icon Composer; the cask names it only in zap paths, so the match was unconfirmed",
+      "source": { "homebrewCask": "icon-composer" }
+    },
+    {
+      "bundleID": "com.apple.SFSymbols",
+      "note": "Apple's SF Symbols (installer package); the cask names it only in zap paths",
+      "source": { "homebrewCask": "sf-symbols" }
+    },
+    {
+      "bundleID": "com.omnigroup.OmniGraffle7",
+      "note": "OmniGraffle 7; the cask names it only in zap paths",
+      "source": { "homebrewCask": "omnigraffle" }
+    },
+    {
+      "bundleID": "com.adobe.distiller",
+      "note": "Acrobat Distiller is installed and updated with Adobe Acrobat",
+      "noSource": true
+    },
+    {
+      "bundleID": "com.garmin.MapInstall",
+      "note": "Installed and updated with Garmin BaseCamp; the BaseCamp cask's version is not MapInstall's",
+      "noSource": true
+    },
+    {
+      "bundleID": "com.garmin.MapManager",
+      "note": "Installed and updated with Garmin BaseCamp; the BaseCamp cask's version is not MapManager's",
+      "noSource": true
+    }
+  ]
+}

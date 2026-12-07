@@ -39,6 +39,9 @@ public enum NoSourceReason: String, Sendable, Equatable, CaseIterable {
     case appStoreNotListed = "app_store_not_listed"
     /// The catalogue says to ignore this app: nothing was looked up.
     case ignored = "ignored"
+    /// Patched's curated catalogue says the app has no update of its own (a helper or component updated with
+    /// another app, or by its developer's own tool): nothing was looked up.
+    case updatedElsewhere = "updated_elsewhere"
 
     public var text: String {
         switch self {
@@ -46,6 +49,7 @@ public enum NoSourceReason: String, Sendable, Equatable, CaseIterable {
         case .thisApp: return "this app"
         case .appStoreNotListed: return "updates through the App Store (not in its public lookup)"
         case .ignored: return "ignored in the catalogue"
+        case .updatedElsewhere: return "no update of its own (updated with another app or by its developer's tool)"
         }
     }
     public static let patchedBundleID = "im.patched.app"

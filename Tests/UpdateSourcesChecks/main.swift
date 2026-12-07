@@ -1608,6 +1608,10 @@ check("self release: the real fetcher refuses a redirect off api.github.com, and
 
 registerMacOSUpdateChecks()
 
+// MARK: Curated catalogue (CuratedCatalogueChecks.swift)
+
+registerCuratedCatalogueChecks()
+
 // MARK: Runner
 
 var failures = 0

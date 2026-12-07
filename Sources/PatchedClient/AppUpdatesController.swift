@@ -341,6 +341,7 @@ extension NoSourceReason {
         case .noPublicFeed: return String(localized: "No public update feed")
         case .appStoreNotListed: return String(localized: "Updates through the App Store")
         case .ignored: return String(localized: "Hidden")
+        case .updatedElsewhere: return String(localized: "Updated with another app or its developer's tool")
         case .thisApp: return String(localized: "This app")
         }
     }
@@ -682,11 +683,16 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                             installerLocations: InstallerLocations? = nil,
                             runningVersion: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
                             adminUpdates: Bool = AdminUpdateFlag.isEnabled(),
-                            packageUpdates: Bool = AdminUpdateFlag.isPackageEnabled()) -> AppUpdatesController {
+                            packageUpdates: Bool = AdminUpdateFlag.isPackageEnabled(),
+                            curated: (any CuratedCatalogueProviding)? = nil) -> AppUpdatesController {
         // Nothing real is resolved here: the state folders are chosen on first use (a check, update,
         // rollback, recovery or state refresh), so constructing or rendering the app touches no updater state.
         let state = LazyState(explicit: installerLocations)
         let index: any CaskIndexProviding = caskIndex ?? LazyCaskIndex(fetcher: fetcher)
+        // Patched's signed per-app catalogue. Under the real-state tripwire only the compiled-in baseline is used, so
+        // no check makes a request or touches a cache it was not given.
+        let curatedCatalogue: any CuratedCatalogueProviding = curated
+            ?? (RealStateTripwire.isActive ? BaselineCatalogueProvider() : CuratedCatalogueProvider(fetcher: fetcher))
         let installer = LazyInstaller(state, admin: adminUpdates || packageUpdates
                                       ? AdminUpdatePath.system(replacement: adminUpdates, packages: packageUpdates) : nil)
         // Read the catalogue from the state folder actually in use (as the CLI does), so the app and
@@ -698,7 +704,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         }
         @Sendable func checker() throws -> UpdateChecker {
             do {
-                return UpdateChecker(fetcher: fetcher, caskIndex: index, catalogue: try UserCatalogue.load(from: catalogueURL()))
+                return UpdateChecker(fetcher: fetcher, caskIndex: index, catalogue: try UserCatalogue.load(from: catalogueURL()),
+                                     curated: curatedCatalogue)
             } catch { throw AppUpdateCatalogueFailure(reason: "\(error)") }
         }
         let scan = inventoryScan(applicationsRoot: applicationsRoot)
