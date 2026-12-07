@@ -57,7 +57,8 @@ public struct AppUpdatesView: View {
                 IgnoreEditFailureBanner(message: failure) { controller.dismissIgnoreEditFailure() }
             }
             if !controller.unreadableJournals.isEmpty { unreadableBanner }
-            if controller.unfinishedCount > 0 { recoverBanner }
+            // An update in progress has a journal of its own until it ends, so the banner waits for the run to finish.
+            if controller.unfinishedCount > 0 && !controller.isWorking { recoverBanner }
             if let message = controller.recoveryMessage {
                 Text(verbatim: message).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
             }
@@ -231,6 +232,9 @@ private struct AppUpdateRowView: View {
                     }
                     Text(verbatim: row.progressText ?? String(localized: "Updating…"))
                         .accessibilityLabel(Text(verbatim: row.name + ": " + (row.progressText ?? String(localized: "Updating"))))
+                }
+                if let note = row.quitNote {
+                    Text(verbatim: note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
             }.font(.callout)
         case .rollingBack:

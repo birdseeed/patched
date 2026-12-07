@@ -202,6 +202,17 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     public internal(set) var progress: UpdateProgress?
     /// Cancel was pressed; the update is stopping.
     public internal(set) var cancelRequested = false
+    /// Set while an update that will quit this open app is still downloading or verifying: the app stays open until
+    /// the new version is ready to install, so the row says so rather than look as if the quit was ignored.
+    public internal(set) var quitsWhenReady = false
+    /// The note shown under the progress while `quitsWhenReady` holds.
+    public var quitNote: String? {
+        guard quitsWhenReady, !cancelRequested, let progress else { return nil }
+        switch progress {
+        case .downloading, .verifying: return String(localized: "\(name) stays open until the update is ready, then quits and reopens.")
+        case .installing: return nil
+        }
+    }
     public static let offlineRecheckNote = String(localized: "Couldn't re-check (offline)")
     public static let rollbackUnsupportedCaption = String(localized: "Roll back isn't supported for installer packages.")
     public internal(set) var privilege: Privilege = .standard
@@ -647,6 +658,9 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// Opens the App Store (Open in App Store, Update All). Only an explicit click reaches it; the scheduler never
     /// does. Nothing opens unless a production opener is set (`live()` sets one; fixtures keep the inert default).
     @_spi(Testing) public var urlOpener: any ExternalURLOpening = InertURLOpener()
+    /// Whether this app (bundle ID, path) is running right now. Read only when a confirmed quit-and-update starts, to
+    /// explain why the app is still open while the update downloads. `live()` asks the workspace.
+    @_spi(Testing) public var appIsRunning: @MainActor (String, String) -> Bool = { _, _ in false }
     /// Called once after every check ends, however it was started. Used by the background scheduler.
     var onCheckFinished: ((AppCheckRunOutcome) -> Void)?
     /// Called once a successful check is completely over: installer state refreshed and any queued Update All
@@ -718,6 +732,9 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         controller.setupProbe = { state.problem }
         controller.installerState = state
         controller.urlOpener = WorkspaceURLOpener()
+        controller.appIsRunning = { bundleID, path in
+            !RealStateTripwire.isActive && !WorkspaceRunningApps().runningInstances(bundleID: bundleID, path: path).isEmpty
+        }
         controller.macOSHiding = DefaultsMacOSUpdateHiding()
         // Patched's own release lookup: never under the test tripwire, and only for an installed build that
         // knows its version.
@@ -1218,6 +1235,12 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         let start = beginRun()
         launch {
             let step = await self.performUpdate(path: id, quit: false, interactive: true, admin: admin, cancellable: true)
+            // The app was open and the user is being asked whether to quit it: nothing has happened yet, so nothing is
+            // recorded. The confirmed run records itself; Cancel leaves no entry, as the user chose not to update.
+            if step == .skippedRunning, self.deferredQuit?.action == .update, self.deferredQuit?.path == id {
+                _ = self.stepInfo.removeValue(forKey: id)
+                return
+            }
             self.recordRun(start, trigger: .singleApp, items: [self.historyItem(path: id, before: row, step)])
         }
     }
@@ -1690,11 +1713,12 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                                cancellable: Bool = false) async -> StepResult {
         stepInfo[path] = nil
         guard let shown = row(id: path), shown.outcome != nil else { return .failed }
-        mutate(path) { $0.activity = .updating; $0.result = nil; $0.progress = nil; $0.cancelRequested = false }
+        let quitsWhenReady = quit && shown.bundleID.map { appIsRunning($0, path) } == true
+        mutate(path) { $0.activity = .updating; $0.result = nil; $0.progress = nil; $0.cancelRequested = false; $0.quitsWhenReady = quitsWhenReady }
         // Whatever way this ends, the row stops showing progress and Cancel.
         defer {
             if cancellablePath == path { cancellablePath = nil }
-            mutate(path) { $0.progress = nil; $0.cancelRequested = false }
+            mutate(path) { $0.progress = nil; $0.cancelRequested = false; $0.quitsWhenReady = false }
         }
         // Rescan this one app and check it afresh; install only what is still an installable update now.
         let recheck = recheckApp
