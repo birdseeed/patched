@@ -17,9 +17,13 @@ func registerCuratedCatalogueChecks() {
     func sign(_ data: Data, context: Bool = true) throws -> String {
         try key.signature(for: context ? CuratedCatalogue.signingContext + data : data).base64EncodedString() + "\n"
     }
+    /// The work threw `CuratedCatalogue.Invalid` (and nothing else).
+    func refusedAsInvalid(_ work: () throws -> CuratedCatalogue) -> Bool {
+        if case .failure(let error) = Result(catching: work), error is CuratedCatalogue.Invalid { return true }
+        return false
+    }
     func rejects(_ apps: String, _ what: String) throws {
-        do { _ = try CuratedCatalogue.decode(json(apps: apps)); throw CheckFailure(description: "accepted: \(what)") }
-        catch is CuratedCatalogue.Invalid {}
+        try expect(refusedAsInvalid { try CuratedCatalogue.decode(json(apps: apps)) }, "accepted: \(what)")
     }
     let feedEntry = #"{"bundleID":"com.example.app","source":{"sparkle":"https://updates.example.test/appcast.xml"}}"#
     let caskEntry = #"{"bundleID":"com.example.other","note":"pinned","source":{"homebrewCask":"example"}}"#
@@ -59,8 +63,7 @@ func registerCuratedCatalogueChecks() {
                     #"{"version":1,"serial":1,"apps":[]}"#,
                     #"{"version":1,"serial":1,"expires":"soon","apps":[]}"#,
                     #"{"version":1,"serial":1,"expires":"2027-01-01T00:00:00Z","apps":[],"more":true}"#] {
-            do { _ = try CuratedCatalogue.decode(Data(top.utf8)); throw CheckFailure(description: "accepted top level \(top)") }
-            catch is CuratedCatalogue.Invalid {}
+            try expect(refusedAsInvalid { try CuratedCatalogue.decode(Data(top.utf8)) }, "accepted top level \(top)")
         }
     }
     check("curated: the signature covers the context and the exact bytes; expired catalogues are refused") {
@@ -72,8 +75,9 @@ func registerCuratedCatalogueChecks() {
         try expect(!CuratedCatalogue.verifySignature(tampered, signatureText: try sign(data), publicKeyBase64: publicKey), "tampered bytes verified")
         try expect(!CuratedCatalogue.verifySignature(data, signatureText: try sign(data)), "verified against the real key with a test key's signature")
         let old = json(expires: "2026-12-01T00:00:00Z", apps: feedEntry)
-        do { _ = try CuratedCatalogue.verified(old, signatureText: try sign(old), now: now, publicKeyBase64: publicKey)
-             throw CheckFailure(description: "expired catalogue accepted") } catch is CuratedCatalogue.Invalid {}
+        let oldSignature = try sign(old)
+        try expect(refusedAsInvalid { try CuratedCatalogue.verified(old, signatureText: oldSignature, now: now, publicKeyBase64: publicKey) },
+                   "expired catalogue accepted")
     }
 
     func provider(_ fetcher: FakeFetcher, _ dir: URL, at time: Date = now) -> CuratedCatalogueProvider {
