@@ -102,6 +102,14 @@ public struct AppUpdatesView: View {
         } message: { pending in
             Text(verbatim: pending.message)
         }
+        .alert(Text(verbatim: controller.pendingUpgrade?.title ?? ""),
+               isPresented: Binding(get: { controller.pendingUpgrade != nil }, set: { if !$0 { controller.cancelUpgrade() } }),
+               presenting: controller.pendingUpgrade) { _ in
+            Button("Cancel", role: .cancel) { controller.cancelUpgrade() }
+            Button("Upgrade") { controller.confirmUpgrade() }
+        } message: { pending in
+            Text(verbatim: pending.message)
+        }
         .sheet(isPresented: Binding(get: { controller.installerWait != nil }, set: { _ in })) {
             if let wait = controller.installerWait { InstallerWaitSheet(wait: wait) { controller.finishInstaller() } }
         }
@@ -256,7 +264,7 @@ private struct AppUpdateRowView: View {
                 Button(action: { controller.update(id: row.id) }) { Text(verbatim: row.updateActionTitle) }
                     .buttonStyle(.borderedProminent)
                     .disabled(!enabled)
-                    .accessibilityLabel(Text("Update \(row.name)"))
+                    .accessibilityLabel(row.isMajorUpgrade ? Text("Upgrade \(row.name)") : Text("Update \(row.name)"))
             }
             if controller.canCancelUpdate(row) {
                 Button(action: { controller.cancelUpdate(id: row.id) }) { Text("Cancel") }

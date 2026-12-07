@@ -69,6 +69,8 @@ Use **Open at login** in Settings to have the installed app start when you log i
 Settings also shows whether notifications are on, with a button to open macOS
 Notification Settings.
 
+A **major upgrade** (a new major version, which may need a new or paid licence) is shown as "Upgrade available" with an **Upgrade…** button, and installs only after you confirm it for that one app. Update All, automatic updates and `patched update --all` leave it alone. Patched follows the developer's own Sparkle markers when the feed has them (`sparkle:minimumAutoupdateVersion` and `sparkle:informationalUpdate`); otherwise a rise in the first number of the version (2.10 to 3.0, or 2025.3 to 2026.1) counts as a major upgrade. Rapid-release numbering such as 134 to 135 does not.
+
 Mac App Store apps are reported but never installed by Patched: it asks Apple's public App Store lookup for the latest version (only the bundle IDs of your App Store apps are sent, and only to Apple; hide an app on the Applications screen, or ignore it in the catalogue, to stop that) and tells you to update it in the App Store.
 
 Patched includes update feeds for a few apps that don't publish their own (ChatGPT and Ghostty); an entry in your own `catalogue.json` for the same app overrides them.
@@ -96,7 +98,7 @@ until you choose Update", and it only happens if you switch it on.
 
 It installs what Update All installs: updates to apps you can replace without admin rights,
 rechecked just before each install with every usual check. It never installs installer
-packages, apps that need admin rights, hidden apps or Mac App Store apps, and it installs
+packages, apps that need admin rights, major upgrades, hidden apps or Mac App Store apps, and it installs
 Patched itself only with the box below ticked. It never quits an app: open apps are skipped, listed in the summary and still offered on the
 Updates screen. It runs at the first check at or after the chosen time, at most once a day.
 If the Mac was asleep or Patched was not running, it still runs at the first check within

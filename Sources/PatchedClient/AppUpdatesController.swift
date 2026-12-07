@@ -243,6 +243,10 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     }
 
     public var hasUpdate: Bool { status == .updateAvailable }
+    /// The update on offer is a major upgrade (it may need a new or paid licence). It is shown and can be installed
+    /// with a click on this row after a confirmation, but never by Update All or an automatic run.
+    public var majorUpgrade: MajorUpgrade? { status == .updateAvailable ? outcome?.majorUpgrade : nil }
+    public var isMajorUpgrade: Bool { majorUpgrade != nil }
     /// An App Store update: shown with Open in App Store, never installed by Patched.
     public var isAppStoreUpdate: Bool { status == .appStoreUpdate }
     /// An App Store app whose status Patched could not confirm (the public lookup lacks it or lists another version).
@@ -254,7 +258,7 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     /// update is not a row: it goes through the self-update path, see `installSelfUpdateAutomatically`.)
     var isAutomaticallyInstallable: Bool {
         status == .updateAvailable && privilege == .standard && !needsManualAdmin && !isPatchedItself && !isIgnored
-            && !isAppStoreUpdate && !isHiddenBackgroundHelper && outcome?.installable == true
+            && !isAppStoreUpdate && !isHiddenBackgroundHelper && outcome?.installable == true && !isMajorUpgrade
     }
     /// Patched's own row: it is never hidden from the lists.
     var isPatchedItself: Bool { bundleID == NoSourceReason.patchedBundleID || outcome?.noSourceReason == .thisApp }
@@ -267,6 +271,8 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     /// The row's Update button.
     public var updateActionTitle: String {
         switch privilege {
+        // The ellipsis: a confirmation follows.
+        case .standard where isMajorUpgrade: return String(localized: "Upgrade…")
         case .standard: return String(localized: "Update")
         case .admin: return String(localized: "Update (admin)")
         case .installer: return String(localized: "Update (installer)")
@@ -292,10 +298,20 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
             }
         }
         if needsManualAdmin || privilege == .admin || privilege == .vendorPackage { return String(localized: "Needs admin") }
+        if isMajorUpgrade { return String(localized: "Upgrade") }
         return nil
     }
     public var openAppActionTitle: String { String(localized: "Open \(name)") }
     public static let needsAdminCaption = String(localized: "Needs admin rights. Open the app and use its own updater.")
+    /// The status line of a major upgrade. Update All and automatic updates leave these alone.
+    public static func upgradeText(_ upgrade: MajorUpgrade) -> String {
+        switch upgrade {
+        case .developerMarked, .newMajorVersion:
+            return String(localized: "Upgrade available: a new major version, which may need a new licence. Update All leaves it for you.")
+        case .informational:
+            return String(localized: "Upgrade available. The developer asks you to read about this release before installing it. Update All leaves it for you.")
+        }
+    }
     /// The secondary line on a row that updates through the developer's installer package.
     public static let vendorPackageCaption = String(localized: "Opens Apple's Installer, which asks for your password.")
     /// The one-time fix for a needs-admin row with no developer package route.
@@ -314,6 +330,7 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
         case .pending: return String(localized: "Checking…")
         case .upToDate: return String(localized: "Up to date")
         case .updateAvailable:
+            if let upgrade = majorUpgrade, privilege == .standard, !needsManualAdmin { return Self.upgradeText(upgrade) }
             switch privilege {
             case .standard: return String(localized: "Update available")
             case .admin: return String(localized: "Update available. Needs admin rights: macOS asks for your password for this update.")
@@ -425,10 +442,34 @@ public struct AppUpdateQuitConfirmation: Equatable, Sendable {
     /// The controller state this confirmation was raised in; any later check, action or row change voids it.
     let epoch: Int
     let installedVersion: String?
+    /// The update being confirmed is a major upgrade the user already said yes to.
+    let allowUpgrade: Bool
 
-    init(path: String, action: Action, paths: [String] = [], message: String, epoch: Int, installedVersion: String?) {
+    init(path: String, action: Action, paths: [String] = [], message: String, epoch: Int, installedVersion: String?,
+         allowUpgrade: Bool = false) {
         self.path = path; self.action = action; self.paths = paths; self.message = message
-        self.epoch = epoch; self.installedVersion = installedVersion
+        self.epoch = epoch; self.installedVersion = installedVersion; self.allowUpgrade = allowUpgrade
+    }
+}
+
+/// "Upgrade <app>?": asked before a major upgrade is installed from its row.
+public struct AppUpgradeConfirmation: Equatable, Sendable {
+    public let path: String
+    public let name: String
+    public let upgrade: MajorUpgrade
+    public let from: String
+    public let to: String
+    /// The controller state this confirmation was raised in; any later check, action or row change voids it.
+    let epoch: Int
+
+    public var title: String { String(localized: "Upgrade \(name) to \(to)?") }
+    public var message: String {
+        switch upgrade {
+        case .informational:
+            return String(localized: "The developer marks \(to) as a release to read about before installing. Patched won't install it as part of Update All or automatic updates.")
+        case .developerMarked, .newMajorVersion:
+            return String(localized: "This is a new major version (\(from) to \(to)). It may need a new or paid licence, so check with the developer first. Patched won't install it as part of Update All or automatic updates.")
+        }
     }
 }
 
@@ -540,6 +581,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     @Published public private(set) var updateAllQueued = false
     private var queuedUpdateAll: QueuedUpdateAll?
     @Published public private(set) var pendingQuit: AppUpdateQuitConfirmation?
+    /// A click on a major upgrade's Upgrade… waits here for the user to confirm it.
+    @Published public private(set) var pendingUpgrade: AppUpgradeConfirmation?
     /// Apple's Installer is open; the view shows "Finish the installation in Apple's Installer, then press Done".
     @Published public private(set) var installerWait: AppUpdateInstallerWait?
     /// Experimental privileged replacement of root-owned apps (PATCHED_ENABLE_ADMIN_UPDATES=1). Off: as before.
@@ -765,7 +808,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// What Update All installs: never anything that needs admin rights or Apple's Installer.
     public var updatableRows: [AppUpdateRow] {
         let ignored = ignoredBundleIDs
-        return rows.filter { canUpdate($0) && $0.privilege == .standard && !$0.needsManualAdmin && !($0.bundleID.map(ignored.contains) ?? false) }
+        return rows.filter { canUpdate($0) && $0.privilege == .standard && !$0.needsManualAdmin && !$0.isMajorUpgrade
+            && !($0.bundleID.map(ignored.contains) ?? false) }
     }
     /// Bundle IDs the catalogue ignores: another copy of the same app is never updated or opened in the App Store either.
     private var ignoredBundleIDs: Set<String> { Set(rows.filter(\.isIgnored).compactMap(\.bundleID)) }
@@ -804,6 +848,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         if catalogueError != nil { return String(localized: "catalogue.json can't be read, so installing was paused") }
         if !unreadableJournals.isEmpty { return String(localized: "an unfinished update record can't be read, so installing was paused") }
         if pendingQuit != nil || deferredQuit != nil { return String(localized: "a question about an open app was waiting for an answer") }
+        if pendingUpgrade != nil { return String(localized: "a question about a major upgrade was waiting for an answer") }
         return nil
     }
     /// The same identity as `AvailableUpdate.key`, for an outcome freshly rechecked.
@@ -813,11 +858,12 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                                build: offer.buildVersion ?? "").key
     }
     /// How many rows Update All would install right now: installable, standard-privilege updates. Unlike the
-    /// badge it leaves out admin, installer-package and low-confidence rows. Keeps the previous result's
+    /// badge it leaves out admin, installer-package, low-confidence and major-upgrade rows. Keeps the previous result's
     /// count while a check runs.
     public var updateAllCount: Int {
         (phase == .checking && hasChecked ? rowsBeforeCheck : rows).filter {
             $0.status == .updateAvailable && $0.privilege == .standard && !$0.needsManualAdmin && $0.outcome?.installable == true
+                && !$0.isMajorUpgrade
         }.count
     }
     /// Apps with an update waiting, App Store ones included: the menu-bar badge. While a check runs this keeps showing
@@ -854,7 +900,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     public func check() {
         guard canCheck else { return }
         phase = .checking
-        generation += 1; epoch += 1; pendingQuit = nil
+        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil
         let mine = generation
         rowsBeforeCheck = rows
         let scanApps = scanApps, checkApps = checkApps
@@ -944,7 +990,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         checkTask?.cancel(); checkTask = nil
         stopSelfLookup()
         stopMacOSLookup()
-        generation += 1; epoch += 1; pendingQuit = nil
+        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil
         rows = rowsBeforeCheck
         phase = .idle
         summary = hasChecked ? Self.checkSummary(rows) : String(localized: "Check cancelled.")
@@ -1141,7 +1187,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         // A clicked update is recorded like any single-app run; the scheduled run's is the scheduled one.
         let trigger: HistoryRun.Trigger = automatic ? .scheduled : .singleApp
         isWorking = true
-        epoch += 1; pendingQuit = nil
+        epoch += 1; pendingQuit = nil; pendingUpgrade = nil
         selfInstallStarts += 1
         selfInstall = .working(version: version, step: .downloading)
         let release = PatchedRelease(version: version, pageURL: own.url, assets: assets)
@@ -1214,10 +1260,32 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// and only for a row that shows String(localized: "Update (admin)") or String(localized: "Update (installer)").
     public func update(id: String) {
         guard let row = row(id: id), canUpdate(row) else { return }
+        // A major upgrade is installed only once the user has said yes to it.
+        if let upgrade = row.majorUpgrade {
+            pendingUpgrade = AppUpgradeConfirmation(path: id, name: row.name, upgrade: upgrade, from: row.installedVersion,
+                                                    to: row.latestVersion ?? "?", epoch: epoch)
+            return
+        }
+        startSingleUpdate(row, allowUpgrade: false)
+    }
+
+    /// The user confirmed a major upgrade: install it, as long as nothing changed since the question was asked.
+    public func confirmUpgrade() {
+        guard let pending = pendingUpgrade else { return }
+        pendingUpgrade = nil
+        guard pending.epoch == epoch, let row = row(id: pending.path), canUpdate(row), row.majorUpgrade == pending.upgrade,
+              row.installedVersion == pending.from else { return }
+        startSingleUpdate(row, allowUpgrade: true)
+    }
+    public func cancelUpgrade() { pendingUpgrade = nil }
+
+    private func startSingleUpdate(_ row: AppUpdateRow, allowUpgrade: Bool) {
+        let id = row.id
         let admin = mayUseAdmin(row)
         let start = beginRun()
         launch {
-            let step = await self.performUpdate(path: id, quit: false, interactive: true, admin: admin, cancellable: true)
+            let step = await self.performUpdate(path: id, quit: false, interactive: true, admin: admin, cancellable: true,
+                                                allowUpgrade: allowUpgrade)
             self.recordRun(start, trigger: .singleApp, items: [self.historyItem(path: id, before: row, step)])
         }
     }
@@ -1570,7 +1638,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             let admin = mayUseAdmin(row)
             let start = beginRun()
             launch {
-                let step = await self.performUpdate(path: pending.path, quit: true, interactive: false, admin: admin, cancellable: true)
+                let step = await self.performUpdate(path: pending.path, quit: true, interactive: false, admin: admin, cancellable: true,
+                                                    allowUpgrade: pending.allowUpgrade)
                 self.recordRun(start, trigger: .singleApp, items: [self.historyItem(path: pending.path, before: row, step)])
             }
         case .rollback:
@@ -1614,7 +1683,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// Internal so the Self Service controller shares the same busy state.
     func launch(_ work: @escaping @MainActor () async -> Void, then: (@MainActor () -> Void)? = nil) {
         isWorking = true
-        epoch += 1; pendingQuit = nil; deferredQuit = nil
+        epoch += 1; pendingQuit = nil; pendingUpgrade = nil; deferredQuit = nil
         operation = Task { [weak self] in
             await work()
             guard let self else { return }
@@ -1686,8 +1755,10 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
 
     private func endAdminInteraction() { currentAdmin = nil; adminToken = nil; installerWait = nil }
 
+    /// `allowUpgrade`: only a confirmed click on one row may install a major upgrade. Everything else (Update All, an
+    /// automatic run, a notification) leaves an offer that has become a major upgrade since the last check.
     private func performUpdate(path: String, quit: Bool, interactive: Bool, admin: Bool, onlyKeys: Set<String>? = nil,
-                               cancellable: Bool = false) async -> StepResult {
+                               cancellable: Bool = false, allowUpgrade: Bool = false) async -> StepResult {
         stepInfo[path] = nil
         guard let shown = row(id: path), shown.outcome != nil else { return .failed }
         mutate(path) { $0.activity = .updating; $0.result = nil; $0.progress = nil; $0.cancelRequested = false }
@@ -1706,7 +1777,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             }
             // A notification-scoped run installs only the very offer that was advertised.
             let inScope = onlyKeys.map { keys in Self.updateKey(fresh).map(keys.contains) ?? false } ?? true
-            guard case .updateAvailable = fresh.result, fresh.installable, inScope else {
+            guard case .updateAvailable = fresh.result, fresh.installable, inScope, allowUpgrade || fresh.majorUpgrade == nil else {
                 var row = makeRow(fresh, icon: shown.icon)
                 row.rollbackVersion = shown.rollbackVersion
                 row.rollbackUnsupported = shown.rollbackUnsupported
@@ -1794,7 +1865,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             if case .appRunning = refusal, !quit {
                 if interactive {
                     deferredQuit = .init(path: path, action: .update, message: String(localized: "\(name) is open. Quit it, update, and reopen it?"),
-                                         epoch: epoch, installedVersion: shown.installedVersion)
+                                         epoch: epoch, installedVersion: shown.installedVersion, allowUpgrade: allowUpgrade)
                 }
                 mutate(path) {
                     $0.activity = .idle

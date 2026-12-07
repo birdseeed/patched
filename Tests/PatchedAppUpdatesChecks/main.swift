@@ -136,9 +136,14 @@ func app(_ name: String, id: String? = nil, version: String = "1.0") -> Installe
     InstalledApp(name: name, path: "/Fake/\(name).app", bundleID: id ?? "com.example.\(name.lowercased())",
                  shortVersion: version, build: version)
 }
-func offer(_ version: String, format: ArtifactFormat = .zip, source: UpdateSource? = nil, build: String? = nil) -> UpdateOffer {
+/// Most checks move 1.0 to 2.0, which would be a major upgrade by the first-number rule, so by default the offer
+/// carries Sparkle's `minimumAutoupdateVersion` of 0 (the developer says any version may update automatically).
+/// `upgrade: true` leaves it out, so the first-number rule decides (see UpgradeChecks.swift).
+func offer(_ version: String, format: ArtifactFormat = .zip, source: UpdateSource? = nil, build: String? = nil,
+           upgrade: Bool = false) -> UpdateOffer {
     UpdateOffer(displayVersion: version, buildVersion: build ?? version, downloadURL: URL(string: "https://example.com/\(version).zip")!,
-                format: format, source: source ?? .sparkle(feed: URL(string: "https://example.com/feed.xml")!))
+                format: format, source: source ?? .sparkle(feed: URL(string: "https://example.com/feed.xml")!),
+                minimumAutoupdateVersion: upgrade ? nil : "0")
 }
 func outcome(_ app: InstalledApp, _ result: CheckResult, source: UpdateSource? = nil, noSource: Bool = false, low: Bool = false, installable: Bool? = nil) -> AppCheckOutcome {
     var installableValue = false
@@ -792,6 +797,7 @@ registerHistoryScreenChecks()
 registerHistoryAppsLineChecks()
 registerHistoryRenderChecks()
 registerHistoryExportChecks()
+registerUpgradeChecks()
 
 var failures = 0
 for (name, action) in cases {

@@ -44,7 +44,8 @@ public struct VendorPackageRoute: Sendable, Equatable {
     /// digests or signature (they describe a different file). The source stays, so versions compare as before.
     public func packageOffer(for offer: UpdateOffer) -> UpdateOffer {
         UpdateOffer(displayVersion: offer.displayVersion, buildVersion: offer.buildVersion, downloadURL: packageURL,
-                    format: .pkg, source: offer.source)
+                    format: .pkg, source: offer.source, minimumAutoupdateVersion: offer.minimumAutoupdateVersion,
+                    informational: offer.informational)
     }
 }
 

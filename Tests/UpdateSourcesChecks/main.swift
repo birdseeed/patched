@@ -1608,6 +1608,10 @@ check("self release: the real fetcher refuses a redirect off api.github.com, and
 
 registerMacOSUpdateChecks()
 
+// MARK: Major upgrades (MajorUpgradeChecks.swift)
+
+registerMajorUpgradeChecks()
+
 // MARK: Runner
 
 var failures = 0

@@ -166,7 +166,8 @@ public struct UpdateChecker: Sendable {
     static func summary(_ outcome: AppCheckOutcome) -> String {
         switch outcome.result {
         case .upToDate: return "up to date via \(outcome.source?.kind ?? "?")"
-        case .updateAvailable(let offer): return "update available (\(offer.displayVersion)) via \(outcome.source?.kind ?? "?")" + (outcome.edSignatureBlock.map { ", not installable by Patched (\($0.summary))" } ?? (outcome.installable ? "" : ", not installable by Patched"))
+        case .updateAvailable(let offer): return "update available (\(offer.displayVersion)) via \(outcome.source?.kind ?? "?")"
+            + (outcome.majorUpgrade.map { ", major upgrade: \($0.summary)" } ?? "") + (outcome.edSignatureBlock.map { ", not installable by Patched (\($0.summary))" } ?? (outcome.installable ? "" : ", not installable by Patched"))
         case .noSource: return "no source (\(outcome.noSourceReason?.text ?? ""))"
         case .refused(let reason): return "refused: \(reason.message)"
         }
@@ -346,10 +347,14 @@ public struct CheckReportRow: Encodable, Sendable, Equatable {
     public let noSourceReason: String?
     /// `macappstore://apps.apple.com/app/id<trackId>` for App Store apps; null otherwise.
     public let appStoreURL: String?
+    /// `major_upgrade_developer`, `major_upgrade_informational` or `major_upgrade_version` when the update on offer is a
+    /// major upgrade (installed only for one named app, never by `update --all`); null otherwise.
+    public let majorUpgrade: String?
 
     public init(_ outcome: AppCheckOutcome) {
         lowConfidence = outcome.lowConfidence; installable = outcome.installable
         noSourceReason = outcome.noSourceReason?.rawValue; appStoreURL = outcome.appStoreURL?.absoluteString
+        majorUpgrade = outcome.majorUpgrade?.code
         let app = outcome.app
         name = app.name; path = app.path; bundleID = app.bundleID
         installedVersion = app.shortVersion; installedBuild = app.build; teamID = outcome.teamID
@@ -374,13 +379,14 @@ public struct CheckReportRow: Encodable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case name, path, bundleID, installedVersion, installedBuild, teamID, sourceKind, sourceLocator, status
         case reason, reasonDetail, latestVersion, latestBuild, downloadURL, format, sha256, sha512, edSignature
-        case minimumSystemVersion, minimumKernelVersion, length, lowConfidence, installable, noSourceReason, appStoreURL
+        case minimumSystemVersion, minimumKernelVersion, length, lowConfidence, installable, noSourceReason, appStoreURL, majorUpgrade
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(lowConfidence, forKey: .lowConfidence)
         try c.encode(installable, forKey: .installable)
         try c.encode(noSourceReason, forKey: .noSourceReason); try c.encode(appStoreURL, forKey: .appStoreURL)
+        try c.encode(majorUpgrade, forKey: .majorUpgrade)
         try c.encode(minimumKernelVersion, forKey: .minimumKernelVersion)
         try c.encode(name, forKey: .name); try c.encode(path, forKey: .path)
         try c.encode(bundleID, forKey: .bundleID); try c.encode(installedVersion, forKey: .installedVersion)
