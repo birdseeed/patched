@@ -14,7 +14,13 @@ is experimental and off by default. Both are described at the end.
    private folder, capped at 4 GiB, and must match the feed's length, SHA-256 and
    SHA-512 whenever the feed gives them.
 3. **Sparkle EdDSA.** If the installed app has `SUPublicEDKey`, the update must
-   carry an EdDSA signature that verifies over the downloaded bytes.
+   carry an EdDSA signature that verifies over the downloaded bytes. Key rotation
+   follows Sparkle's own rule: a signature that does not verify against the
+   installed key is accepted only if the new app passes the code-signature check
+   pinned to the installed Team ID and Gatekeeper (step 5), carries a different
+   `SUPublicEDKey`, and the download verifies against that new key. The new key is
+   trusted because of the Team ID pin, never on its own; a dropped key, another
+   team or a key the download does not verify against is refused.
 4. **Unpacking.** Only Apple's `ditto` and `hdiutil` are used, called by full
    path with no shell. Disk images are attached read-only, never shown in Finder,
    and a password or licence prompt fails instead of waiting. Unpacking needs free

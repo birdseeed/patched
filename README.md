@@ -440,7 +440,10 @@ For an update, Patched uses the installed app's signed Team ID as its identity
 pin. It requires HTTPS, including redirects, streams downloads into a private
 folder, applies a size limit, and checks available feed length and SHA-256 or
 SHA-512 hashes. When an installed app supplies a Sparkle EdDSA public key, the
-download must also have a valid EdDSA signature.
+download must also have a valid EdDSA signature. If the developer has changed
+keys, Patched follows Sparkle's rule: the new app must be signed by the same
+Developer ID team and notarised, and the download must verify against the key the
+new app carries.
 
 The candidate app must have the same bundle ID, contain no symlinks escaping the
 app, pass strict code-signature checks, use the pinned Team ID, pass Apple's
