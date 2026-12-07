@@ -361,7 +361,7 @@ check("built-in catalogue: a pinned app with no SUFeedURL resolves to the built-
     guard case .updateAvailable = outcome.result else { throw CheckFailure(description: "expected update, got \(outcome.result)") }
     try expect(outcome.installable && outcome.edSignatureBlock == nil, "signed built-in Sparkle offer should be installable")
     let (_, lines) = await checker.explain(codex)
-    try expect(lines.contains { $0.hasPrefix("built-in catalogue: entry for com.openai.codex -> sparkle ") && $0.contains(codexFeed.absoluteString) }, "explain: \(lines)")
+    try expect(lines.contains { $0.hasPrefix("curated catalogue: entry for com.openai.codex -> sparkle ") && $0.contains(codexFeed.absoluteString) }, "explain: \(lines)")
     let ghostty = await checker.checkOne(app("Ghostty", id: "com.mitchellh.ghostty", key: edKey))
     try expectEqual(ghostty.source, .sparkle(feed: URL(string: "https://release.files.ghostty.org/appcast.xml")!))
 }
@@ -1607,6 +1607,14 @@ check("self release: the real fetcher refuses a redirect off api.github.com, and
 // MARK: macOS updates (MacOSUpdateChecks.swift)
 
 registerMacOSUpdateChecks()
+
+// MARK: Curated catalogue (CuratedCatalogueChecks.swift)
+
+registerCuratedCatalogueChecks()
+
+// MARK: Major upgrades (MajorUpgradeChecks.swift)
+
+registerMajorUpgradeChecks()
 
 // MARK: Runner
 

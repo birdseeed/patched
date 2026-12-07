@@ -609,10 +609,10 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
         let (reopened, _) = selfSettings(enabled: false, selfUpdates: false, store: store)
         try expect(reopened.showsSelfUpdateNote, "not offered after the confirmed update")
         try expect(!reopened.selfUpdateNoteText.contains("turns on automatic updates") && reopened.selfUpdateNoteText.contains("only when you choose")
-                   && reopened.selfUpdateNoteAcceptTitle == "Turn on", "says it turns on automatic updates: \(reopened.selfUpdateNoteText)")
+                   && reopened.selfUpdateNoteAcceptTitle == "Turn On", "says it turns on automatic updates: \(reopened.selfUpdateNoteText)")
         try expect(!reopened.selfUpdateNoteText.contains("—") && !reopened.selfUpdateNoteText.contains(" - "), "a dash in the offer")
         let text = try paintedText(AppUpdatesView(controller: r.controller, automaticUpdates: reopened))
-        try expect(text.contains("Not now") && text.contains("update itself"), "the offer is not on the Updates screen: \(text)")
+        try expect(text.contains("Not Now") && text.contains("update itself"), "the offer is not on the Updates screen: \(text)")
         reopened.selfUpdateNoteShown()
         try expect(reopened.showsSelfUpdateNote && store.selfUpdateNoteDone && !store.selfUpdateNotePending, "shown did not persist, or hid it")
         let (third, _) = selfSettings(enabled: false, selfUpdates: false, store: store)
@@ -673,7 +673,7 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
     check("self offer: Turn on ticks only the box, never automatic app updates; Not now changes nothing; both end it") {
         let pending = MemoryAutomaticUpdateStore(); pending.selfUpdateNotePending = true
         let (accept, store) = selfSettings(enabled: false, selfUpdates: false, store: pending)
-        try expect(accept.showsSelfUpdateNote && accept.selfUpdateNoteAcceptTitle == "Turn on", "not offered")
+        try expect(accept.showsSelfUpdateNote && accept.selfUpdateNoteAcceptTitle == "Turn On", "not offered")
         accept.acceptSelfUpdateNote()
         try expect(!store.enabled && !accept.isEnabled && store.selfUpdatesEnabled && accept.selfUpdatesEnabled,
                    "Turn on: automatic \(store.enabled), self \(store.selfUpdatesEnabled)")
@@ -681,7 +681,7 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
         // Automatic updates already on: it says so and only ticks the box.
         let onStore = MemoryAutomaticUpdateStore(); onStore.selfUpdateNotePending = true
         let (already, _) = selfSettings(enabled: true, selfUpdates: false, store: onStore)
-        try expect(already.selfUpdateNoteAcceptTitle == "Turn on" && already.selfUpdateNoteText.contains("along with your automatic updates"), "wording with automatic on")
+        try expect(already.selfUpdateNoteAcceptTitle == "Turn On" && already.selfUpdateNoteText.contains("along with your automatic updates"), "wording with automatic on")
         already.acceptSelfUpdateNote()
         try expect(onStore.selfUpdatesEnabled && onStore.selfUpdateNoteDone, "Turn on with automatic on")
         let noStore = MemoryAutomaticUpdateStore(); noStore.selfUpdateNotePending = true
@@ -709,7 +709,7 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
         // Automatic updates managed on with the box free: offered, and Turn on ticks only the box.
         let store = MemoryAutomaticUpdateStore(); store.selfUpdateNotePending = true
         let (s, _) = selfSettings(enabled: false, selfUpdates: false, managed: [AutomaticUpdateSettings.enabledKey: true], store: store)
-        try expect(s.showsSelfUpdateNote && s.selfUpdateNoteAcceptTitle == "Turn on", "managed on, box free: not offered")
+        try expect(s.showsSelfUpdateNote && s.selfUpdateNoteAcceptTitle == "Turn On", "managed on, box free: not offered")
         s.acceptSelfUpdateNote()
         try expect(s.selfUpdatesEnabled && !store.enabled, "Turn on wrote the managed automatic setting")
     }

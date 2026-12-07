@@ -87,7 +87,11 @@ public struct UpdateChecker: Sendable {
     private let fetcher: any HTTPFetching
     private let caskIndex: any CaskIndexProviding
     private let catalogue: UserCatalogue
-    private let builtIn: [String: UpdateSource]
+    private var builtIn: [String: UpdateSource]
+    /// Bundle IDs the curated catalogue says have no update of their own.
+    private var builtInNoSource: Set<String> = []
+    /// When set, each check first asks it for the curated catalogue, which then replaces `builtIn`.
+    private let curated: (any CuratedCatalogueProviding)?
     private let environment: HostEnvironment
     private let teamID: @Sendable (String) -> String?
     private let concurrency: Int
@@ -96,8 +100,9 @@ public struct UpdateChecker: Sendable {
     public init(fetcher: any HTTPFetching, caskIndex: any CaskIndexProviding, catalogue: UserCatalogue = .empty,
                 builtIn: [String: UpdateSource] = BuiltInCatalogue.feeds, environment: HostEnvironment = .current,
                 teamID: @escaping @Sendable (String) -> String? = { CodeSigningIdentity.teamID(ofBundleAt: URL(fileURLWithPath: $0)) },
-                concurrency: Int = FetchLimits.concurrency, storeCountry: String? = nil) {
-        self.fetcher = fetcher; self.caskIndex = caskIndex; self.catalogue = catalogue; self.builtIn = builtIn
+                concurrency: Int = FetchLimits.concurrency, storeCountry: String? = nil,
+                curated: (any CuratedCatalogueProviding)? = nil) {
+        self.fetcher = fetcher; self.caskIndex = caskIndex; self.catalogue = catalogue; self.builtIn = builtIn; self.curated = curated
         self.environment = environment; self.teamID = teamID; self.concurrency = max(1, concurrency)
         self.storeCountry = storeCountry ?? AppStoreResolver.country()
     }
@@ -124,13 +129,34 @@ public struct UpdateChecker: Sendable {
         return false
     }
 
+    /// This checker with the curated catalogue applied, when there is a provider; otherwise unchanged.
+    private func withCurated() async -> UpdateChecker {
+        guard let curated else { return self }
+        let current = await curated.catalogue()
+        var copy = self
+        copy.builtIn = current.feeds
+        copy.builtInNoSource = current.noSource
+        return copy
+    }
+
+    /// The curated catalogue says this app has no update of its own, and the user's catalogue says nothing about it.
+    private func updatedElsewhere(_ app: InstalledApp) -> Bool {
+        guard let id = app.bundleID, catalogue.entries[id] == nil else { return false }
+        return builtInNoSource.contains(id)
+    }
+
     /// Results are in input order. Apps ignored by the catalogue are omitted, unless `includeIgnored` is set: then each
     /// comes back as a `.noSource` outcome with reason `.ignored`, still without any lookup or request.
     public func check(_ apps: [InstalledApp], includeIgnored: Bool = false) async -> [AppCheckOutcome] {
+        if curated != nil { return await withCurated().checkResolved(apps, includeIgnored: includeIgnored) }
+        return await checkResolved(apps, includeIgnored: includeIgnored)
+    }
+
+    private func checkResolved(_ apps: [InstalledApp], includeIgnored: Bool) async -> [AppCheckOutcome] {
         let work = includeIgnored ? apps : apps.filter { !isIgnored($0) }
         let siblings = Set(work.compactMap(\.bundleID))
         // One batched lookup for every App Store app (bundle IDs go to Apple only).
-        let storeIDs = work.filter { $0.isAppStore && !catalogueOverrides($0) && !isIgnored($0) }.compactMap(\.bundleID)
+        let storeIDs = work.filter { $0.isAppStore && !catalogueOverrides($0) && !isIgnored($0) && !updatedElsewhere($0) }.compactMap(\.bundleID)
         let store: Result<AppStoreLookup, RefusalReason>? = storeIDs.isEmpty ? nil
             : await AppStoreResolver.lookup(bundleIDs: storeIDs, country: storeCountry, fetcher: fetcher)
         var results = [AppCheckOutcome?](repeating: nil, count: work.count)
@@ -152,13 +178,13 @@ public struct UpdateChecker: Sendable {
     }
 
     public func checkOne(_ app: InstalledApp) async -> AppCheckOutcome {
-        await checkOne(app, siblings: [], store: nil, trace: nil)
+        await withCurated().checkOne(app, siblings: [], store: nil, trace: nil)
     }
 
     /// Checks one app and returns the reasoning as text lines: every source considered and why it was or was not chosen.
     public func explain(_ app: InstalledApp, installedBundleIDs: Set<String> = []) async -> (AppCheckOutcome, [String]) {
         let trace = ExplainTrace()
-        let outcome = await checkOne(app, siblings: installedBundleIDs, store: nil, trace: trace)
+        let outcome = await withCurated().checkOne(app, siblings: installedBundleIDs, store: nil, trace: trace)
         trace.add("result: \(Self.summary(outcome))")
         return (outcome, trace.lines)
     }
@@ -166,7 +192,8 @@ public struct UpdateChecker: Sendable {
     static func summary(_ outcome: AppCheckOutcome) -> String {
         switch outcome.result {
         case .upToDate: return "up to date via \(outcome.source?.kind ?? "?")"
-        case .updateAvailable(let offer): return "update available (\(offer.displayVersion)) via \(outcome.source?.kind ?? "?")" + (outcome.edSignatureBlock.map { ", not installable by Patched (\($0.summary))" } ?? (outcome.installable ? "" : ", not installable by Patched"))
+        case .updateAvailable(let offer): return "update available (\(offer.displayVersion)) via \(outcome.source?.kind ?? "?")"
+            + (outcome.majorUpgrade.map { ", major upgrade: \($0.summary)" } ?? "") + (outcome.edSignatureBlock.map { ", not installable by Patched (\($0.summary))" } ?? (outcome.installable ? "" : ", not installable by Patched"))
         case .noSource: return "no source (\(outcome.noSourceReason?.text ?? ""))"
         case .refused(let reason): return "refused: \(reason.message)"
         }
@@ -179,6 +206,11 @@ public struct UpdateChecker: Sendable {
             trace?.add("catalogue: \(id) is ignored; nothing is looked up or fetched")
             return AppCheckOutcome(app: app, teamID: nil, source: nil, lowConfidence: false, installable: false,
                                    result: .noSource, noSourceReason: .ignored)
+        }
+        if updatedElsewhere(app) {
+            trace?.add("curated catalogue: \(app.bundleID ?? "") has no update of its own; nothing is looked up or fetched")
+            return AppCheckOutcome(app: app, teamID: nil, source: nil, lowConfidence: false, installable: false,
+                                   result: .noSource, noSourceReason: .updatedElsewhere)
         }
         let team = teamID(app.path)
         func make(_ source: UpdateSource?, _ result: CheckResult, low: Bool = false, installable: Bool? = nil,
@@ -288,7 +320,7 @@ public struct UpdateChecker: Sendable {
 
     private func decide(_ app: InstalledApp, siblings: Set<String>, trace: ExplainTrace?) async -> Decision {
         if let id = app.bundleID, let (source, isBuiltIn) = sourceEntry(for: id) {
-            trace?.add("\(isBuiltIn ? "built-in catalogue" : "catalogue"): entry for \(id) -> \(source.kind) \(source.locator)")
+            trace?.add("\(isBuiltIn ? "curated catalogue" : "catalogue"): entry for \(id) -> \(source.kind) \(source.locator)")
             switch source {
             case .sparkle(let feed), .electron(let feed):
                 return feed.isHTTPS ? .source(source) : .refused(.insecureFeed(feed.absoluteString))
@@ -346,10 +378,14 @@ public struct CheckReportRow: Encodable, Sendable, Equatable {
     public let noSourceReason: String?
     /// `macappstore://apps.apple.com/app/id<trackId>` for App Store apps; null otherwise.
     public let appStoreURL: String?
+    /// `major_upgrade_developer`, `major_upgrade_informational` or `major_upgrade_version` when the update on offer is a
+    /// major upgrade (installed only for one named app, never by `update --all`); null otherwise.
+    public let majorUpgrade: String?
 
     public init(_ outcome: AppCheckOutcome) {
         lowConfidence = outcome.lowConfidence; installable = outcome.installable
         noSourceReason = outcome.noSourceReason?.rawValue; appStoreURL = outcome.appStoreURL?.absoluteString
+        majorUpgrade = outcome.majorUpgrade?.code
         let app = outcome.app
         name = app.name; path = app.path; bundleID = app.bundleID
         installedVersion = app.shortVersion; installedBuild = app.build; teamID = outcome.teamID
@@ -374,13 +410,14 @@ public struct CheckReportRow: Encodable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case name, path, bundleID, installedVersion, installedBuild, teamID, sourceKind, sourceLocator, status
         case reason, reasonDetail, latestVersion, latestBuild, downloadURL, format, sha256, sha512, edSignature
-        case minimumSystemVersion, minimumKernelVersion, length, lowConfidence, installable, noSourceReason, appStoreURL
+        case minimumSystemVersion, minimumKernelVersion, length, lowConfidence, installable, noSourceReason, appStoreURL, majorUpgrade
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(lowConfidence, forKey: .lowConfidence)
         try c.encode(installable, forKey: .installable)
         try c.encode(noSourceReason, forKey: .noSourceReason); try c.encode(appStoreURL, forKey: .appStoreURL)
+        try c.encode(majorUpgrade, forKey: .majorUpgrade)
         try c.encode(minimumKernelVersion, forKey: .minimumKernelVersion)
         try c.encode(name, forKey: .name); try c.encode(path, forKey: .path)
         try c.encode(bundleID, forKey: .bundleID); try c.encode(installedVersion, forKey: .installedVersion)

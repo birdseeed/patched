@@ -123,11 +123,14 @@ struct FakeNetworkDown: Error {}
     let scheduler: UpdateCheckScheduler
     /// Records every URL or app the controller is asked to open; the scheduler must never cause one.
     let opener = RecordingOpener()
+    /// Enforced updates for open apps, when the rig was given them.
+    let enforcement: EnforcedUpdates?
 
     init(_ outcomes: [AppCheckOutcome], gated: Bool = false, installer: FakeInstaller = FakeInstaller(), adminUpdates: Bool = false,
          packageUpdates: Bool = false, automatic: AutomaticUpdateSettings? = nil,
          summaryNotifier: (any UpdateSummaryNotifying)? = nil, macOSReminders: MacOSReminderSettings? = nil,
-         calendar: Calendar = .current) {
+         calendar: Calendar = .current,
+         enforcement makeEnforcement: (@MainActor (AppUpdatesController, @escaping () -> Date) -> EnforcedUpdates)? = nil) {
         let world = World(outcomes), checks = checks, holder = holder
         if gated { holder.current = Gate() }
         installer.world = world
@@ -144,9 +147,11 @@ struct FakeNetworkDown: Error {}
             recheck: { world[$0] }, installer: installer, adminUpdates: adminUpdates, packageUpdates: packageUpdates)
         controller.urlOpener = opener
         let clock = clock, timer = timer, wake = wake, notifier = notifier, store = store
+        let enforcement = makeEnforcement?(controller, { clock.date })
+        self.enforcement = enforcement
         scheduler = UpdateCheckScheduler(controller: controller, now: { clock.date }, timer: timer, notifier: notifier, wake: wake, store: store,
                                         automatic: automatic, summaryNotifier: summaryNotifier, macOSReminders: macOSReminders,
-                                        calendar: calendar)
+                                        enforcement: enforcement, calendar: calendar)
     }
     /// Makes every later check wait until the returned gate is opened.
     func hold() -> Gate { let g = Gate(); holder.current = g; return g }

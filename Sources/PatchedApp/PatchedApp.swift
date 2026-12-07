@@ -112,6 +112,16 @@ struct PatchedApp: App {
         .commands {
             // One main window: no File > New Window.
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .help) {
+                // Opens the main window on Help & Support.
+                Button("Patched Help") {
+                    session.navigation.select(.support)
+                    appDelegate.reopen.open()
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                Divider()
+                Button("Patched Release Notes") { session.openReleaseNotes() }
+            }
             CommandMenu("Updates") {
                 NativeClientUpdatesCommands(session: session)
             }

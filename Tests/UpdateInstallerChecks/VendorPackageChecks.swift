@@ -416,6 +416,10 @@ func registerVendorPackageChecks() {
             try expect(found.packageRefs.allSatisfy { !$0.contains("installer-gui-script") }, "external entity loaded: \(found)")
         }
     }
+    check("curated catalogue: signed with the release key built into Patched, under its own context") {
+        try expectEqual(CuratedCatalogue.publicKeyBase64, PatchedReleaseKey.publicKeyBase64, "catalogue and release keys differ")
+        try expect(CuratedCatalogue.signingContext == Data("patched-catalogue-v1\n".utf8), "the signing context changed")
+    }
 }
 
 func unwrap<T>(_ value: T?, _ message: String, line: Int = #line) throws -> T {

@@ -83,7 +83,7 @@ import UpdateSources
         }
     }
 
-    public static let detailText = String(localized: "Patched tells you once when a macOS update is available. With a reminder, it tells you again every few days until it is installed, at most once a day and never while it is updating an app. New major versions of macOS are never reminded about. Patched never installs macOS: the notification opens Updates, and Open Software Update takes you to System Settings.")
+    public static let detailText = String(localized: "Patched tells you when a macOS update is out and never installs it. A reminder repeats every few days until you install it.")
 }
 
 /// The notification wording.

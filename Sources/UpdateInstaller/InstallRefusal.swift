@@ -42,6 +42,9 @@ public enum InstallRefusal: Error, Sendable, Equatable {
     /// Patched cannot ask it to quit, so this is never answered with a quit prompt.
     case helperRunning(String)
     case appWouldNotQuit(String)
+    /// A helper inside the bundle was started by another app (not launchd, not the app itself) and keeps running
+    /// when this app quits. Nothing was quit; the app that holds it must be quit first.
+    case heldByOtherApp(String)
     case busy(String)
     case unfinishedTransaction(String)
     case swapFailed(String)
@@ -124,6 +127,7 @@ public enum InstallRefusal: Error, Sendable, Equatable {
         case .appRunning: return "app_running"
         case .helperRunning: return "helper_running"
         case .appWouldNotQuit: return "app_would_not_quit"
+        case .heldByOtherApp: return "held_by_other_app"
         case .busy: return "busy"
         case .unfinishedTransaction: return "unfinished_transaction"
         case .swapFailed: return "swap_failed"
@@ -182,6 +186,7 @@ public enum InstallRefusal: Error, Sendable, Equatable {
         case .appRunning(let d): return "app is running (pass --quit to quit it first): \(d)"
         case .helperRunning(let d): return "a helper is still running from inside the app; quit the app that uses it (or log out and back in), then try again: \(d)"
         case .appWouldNotQuit(let d): return "app did not quit: \(d)"
+        case .heldByOtherApp(let d): return "a helper inside the app is held open by another app, so the app was not quit; quit the other app, then try again: \(d)"
         case .busy(let d): return "another patched run holds this app: \(d)"
         case .unfinishedTransaction(let d): return "an unfinished transaction exists, run `patched recover` first: \(d)"
         case .swapFailed(let d): return "could not swap the app bundle: \(d)"

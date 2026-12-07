@@ -34,7 +34,7 @@ public struct AvailableView: View {
             if shown.isEmpty {
                 emptyState
             } else {
-                ScrollView {
+                MarginScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(shown) { row in
                             AvailableRowView(row: row, controller: controller)
@@ -45,7 +45,7 @@ public struct AvailableView: View {
                 }
             }
         }
-        .padding(20)
+        .padding(MarginScrollView<EmptyView>.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task { await controller.reload() }
         // A reload can remove the chosen category; go back to All rather than show an empty list.

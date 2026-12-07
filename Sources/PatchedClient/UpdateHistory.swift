@@ -58,6 +58,8 @@ public struct HistoryRun: Codable, Equatable, Sendable, Identifiable {
 
     public var hasFailures: Bool { items.contains { $0.result == .failed } }
     public func count(_ result: HistoryItem.Result) -> Int { items.filter { $0.result == result }.count }
+    /// Items that enforced updates for open apps marked this way.
+    public func count(_ enforcement: HistoryItem.Enforcement) -> Int { items.filter { $0.enforcement == enforcement }.count }
 
     /// "3 updated, 1 failed", "Checked 12 apps, all up to date", "Waited: ...".
     public var summary: String {
@@ -70,11 +72,20 @@ public struct HistoryRun: Codable, Equatable, Sendable, Identifiable {
             return note.map { checked + ", " + $0 } ?? checked
         default:
             var parts: [String] = []
-            let updated = count(.updated), failed = count(.failed), open = count(.skippedOpen)
+            let updated = count(.updated), failed = count(.failed)
+            let open = items.filter { $0.result == .skippedOpen && $0.enforcement == nil }.count
             let admin = count(.needsAdmin), changed = count(.changed), cancelled = count(.cancelled)
-            if updated > 0 || items.isEmpty { parts.append(String(localized: "\(updated) updated")) }
+            let waiting = count(.waiting), deferred = count(.deferred), finalQuit = count(.quitAfterFinalDeferral)
+            let couldNotQuit = count(.couldNotQuit)
+            // A run that only recorded Not Now answers says so, without a "0 updated" in front.
+            let onlyDeferred = deferred > 0 && deferred == items.count
+            if !onlyDeferred, updated > 0 || items.isEmpty { parts.append(String(localized: "\(updated) updated")) }
+            if finalQuit > 0 { parts.append(String(localized: "\(finalQuit) quit after the final deferral")) }
             if failed > 0 { parts.append(String(localized: "\(failed) failed")) }
             if open > 0 { parts.append(String(localized: "\(open) skipped because open")) }
+            if waiting > 0 { parts.append(String(localized: "\(waiting) open, waiting to ask you to quit")) }
+            if deferred > 0 { parts.append(deferred == 1 ? String(localized: "1 deferred") : String(localized: "\(deferred) deferred")) }
+            if couldNotQuit > 0 { parts.append(String(localized: "\(couldNotQuit) couldn't quit, waiting for you")) }
             if admin > 0 { parts.append(admin == 1 ? String(localized: "1 needs admin") : String(localized: "\(admin) need admin")) }
             if changed > 0 { parts.append(String(localized: "\(changed) changed, not installed")) }
             if cancelled > 0 { parts.append(String(localized: "\(cancelled) cancelled")) }
@@ -114,13 +125,29 @@ public struct HistoryItem: Codable, Equatable, Sendable {
     public let reason: String?
     /// A short technical detail, such as a refusal code, when there is one.
     public let detail: String?
+    /// What enforced updates for open apps did to this app, when they took part. nil for everything else. Optional and
+    /// written only when set, so older copies of Patched still read the file (they ignore a key they do not know).
+    public let enforcement: Enforcement?
+
+    /// Enforced updates for open apps (see `EnforcedUpdates`).
+    public enum Enforcement: String, Codable, Sendable, CaseIterable {
+        /// The automatic run found the app open and will ask the user to quit it.
+        case waiting
+        /// The user chose Not Now, using one deferral.
+        case deferred
+        /// Updated after the final countdown (or Update Now in it), with no deferrals left.
+        case quitAfterFinalDeferral
+        /// Patched asked the app to quit, but it stayed open (often to ask about unsaved work). It was left running.
+        case couldNotQuit
+    }
 
     public init(name: String, bundleID: String?, oldVersion: String?, newVersion: String?, result: Result,
-                reason: String?, detail: String? = nil) {
+                reason: String?, detail: String? = nil, enforcement: Enforcement? = nil) {
         self.name = name; self.bundleID = bundleID; self.oldVersion = oldVersion; self.newVersion = newVersion
         self.result = result
         self.reason = reason.map { Self.bounded($0, Self.maxReasonLength) }
         self.detail = detail.map { Self.bounded($0, Self.maxDetailLength) }
+        self.enforcement = enforcement
     }
 
     static func bounded(_ text: String, _ limit: Int) -> String {
@@ -128,6 +155,12 @@ public struct HistoryItem: Codable, Equatable, Sendable {
     }
 
     public var resultText: String {
+        switch enforcement {
+        case .waiting?: return String(localized: "Open, waiting for you")
+        case .deferred?: return String(localized: "Not Now")
+        case .couldNotQuit?: return String(localized: "Couldn't quit")
+        case .quitAfterFinalDeferral?, nil: break
+        }
         switch result {
         case .updated: return String(localized: "Updated")
         case .failed: return String(localized: "Failed")
@@ -289,7 +322,11 @@ public enum HistoryRetention {
         return try decoder.decode(File.self, from: data).runs
     }
 
-    /// A history written by a newer Patched. Any change to what a run can hold must raise `File.version`.
+    /// A history written by a newer Patched. Any change to what a run can hold must raise `File.version`, with one
+    /// exception: a new optional field that is left out of the file when it is nil, such as `HistoryItem.enforcement`.
+    /// Older copies decode such a file (they ignore a key they do not know), so raising the version would only stop them
+    /// recording anything. What they lose is the field itself, if they rewrite the file. A new case in an existing enum,
+    /// or a new required field, still needs a new version.
     struct NewerHistory: Error {}
 
     /// ISO 8601 in UTC with milliseconds, so a run read back is the run that was written.

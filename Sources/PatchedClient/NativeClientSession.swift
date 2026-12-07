@@ -21,12 +21,20 @@ import UpdateSources
     public let automaticUpdates: AutomaticUpdateSettings
     /// "Remind me about macOS updates", off by default.
     public let macOSReminders: MacOSReminderSettings
+    /// "Keep backups", default "Until the app's next update".
+    public let backupRetention: BackupRetentionSettings
     let backgroundChecks: UpdateCheckScheduler?
+    /// Enforced updates for open apps and their question window. nil for a fixture session.
+    public let enforcedUpdates: EnforcedUpdates?
+    private let enforcedUpdatesWindow: EnforcedUpdatePromptWindow?
+    private var promptVisibility: AnyCancellable?
     let updateNotifier: SystemUpdateNotifier?
     /// The menu item and notification button for Update All; both end in `appUpdates.updateAll()`.
     public let updateAllEntry: UpdateAllEntryPoint
     /// Opens the Help & Support links and Notification Settings. The same opener the Updates screen uses for the App Store.
     @_spi(Testing) public let urlOpener: any ExternalURLOpening
+    /// The once-per-version "You're running Patched X" line on the Updates screen. nil in test sessions.
+    public let whatsNew: WhatsNewNotice?
 
     public init() {
         let resolvedNavigation = ShellNavigation(destination: .updates)
@@ -40,6 +48,7 @@ import UpdateSources
         history = HistoryController(store: { [weak live] in live?.history })
         selfService = SelfServiceController.live(updates: live)
         urlOpener = live.urlOpener
+        whatsNew = WhatsNewNotice.system(opener: live.urlOpener)
         // Construction touches nothing else real: the login item, notification centre and stored check time
         // are only used once `startBackgroundChecks` runs (from the app) or Settings is shown.
         openAtLogin = OpenAtLoginController.system()
@@ -50,18 +59,36 @@ import UpdateSources
         automaticUpdates = automatic
         let reminders = MacOSReminderSettings.system()
         macOSReminders = reminders
+        let retention = BackupRetentionSettings.system()
+        backupRetention = retention
+        live.backupRetention = retention
+        // Nothing is observed until the schedule starts; the question window opens only when there is a question.
+        let enforced = EnforcedUpdates.system(controller: live, settings: automatic, summaryNotifier: notifier)
+        enforcedUpdates = enforced
+        enforcedUpdatesWindow = EnforcedUpdatePromptWindow(enforced: enforced)
         backgroundChecks = UpdateCheckScheduler.system(controller: live, notifier: notifier, automatic: automatic,
-                                                       macOSReminders: reminders)
+                                                       macOSReminders: reminders, enforcement: enforced)
         updateAllEntry = UpdateAllEntryPoint(controller: live, summaryNotifier: notifier)
         bindAvailableVisibility()
+        // The menu lists "Show the update question" only while a question is on screen.
+        promptVisibility = enforced.$prompt.map { $0 != nil }.removeDuplicates().dropFirst().sink { [weak self] _ in
+            DispatchQueue.main.async { self?.objectWillChange.send() }
+        }
         offerSelfUpdatesAfterConfirmedSelfUpdate()
     }
+    /// The Help menu's "Patched Release Notes": this version's notes, or the index when none can be built.
+    public func openReleaseNotes() {
+        _ = urlOpener.open(Self.appVersion.flatMap(PatchedReleaseNotes.url(for:)) ?? PatchedReleaseNotes.indexURL)
+    }
+    /// The menu's "Show the update question": the panel forward, with keyboard focus. Answers nothing itself.
+    public func showUpdateQuestion() { enforcedUpdatesWindow?.bringForwardAndFocus() }
     // Testing-only injection must retain the exact fixture owners. The nil
     // default suppresses setup to preserve every older fixture's paint contract.
     @_spi(Testing) public init(navigation: ShellNavigation, firstRun: NativeFirstRunController? = nil,
         appUpdates: AppUpdatesController? = nil, urlOpener: (any ExternalURLOpening)? = nil,
         notificationStatus: NotificationStatusController? = nil, selfService: SelfServiceController? = nil,
-        automaticUpdates: AutomaticUpdateSettings? = nil, macOSReminders: MacOSReminderSettings? = nil) {
+        automaticUpdates: AutomaticUpdateSettings? = nil, macOSReminders: MacOSReminderSettings? = nil,
+        enforcedUpdates: EnforcedUpdates? = nil, backupRetention: BackupRetentionSettings? = nil) {
         let setup = firstRun ?? NativeFirstRunController(navigation: navigation, completion: MemorySetupCompletion(completed: true))
         precondition(setup.navigation === navigation, "Testing first-run owners must match the session")
         self.navigation = navigation
@@ -77,11 +104,16 @@ import UpdateSources
         let opener = urlOpener ?? InertURLOpener()
         if urlOpener != nil { self.appUpdates.urlOpener = opener }
         self.urlOpener = opener
+        self.whatsNew = nil
         self.openAtLogin = OpenAtLoginController(item: UnavailableLoginItem())
         self.notificationStatus = notificationStatus ?? NotificationStatusController(reader: { $0(.unknown) })
         self.automaticUpdates = automaticUpdates ?? AutomaticUpdateSettings(store: MemoryAutomaticUpdateStore(), managed: ManagedPreferences(reader: NoManagedPreferences()))
         self.macOSReminders = macOSReminders ?? MacOSReminderSettings(store: MemoryMacOSReminderStore())
+        self.backupRetention = backupRetention ?? BackupRetentionSettings(store: MemoryBackupRetentionStore())
+        if let backupRetention { self.appUpdates.backupRetention = backupRetention }
         self.backgroundChecks = nil
+        self.enforcedUpdates = enforcedUpdates
+        self.enforcedUpdatesWindow = nil
         self.updateNotifier = nil
         self.updateAllEntry = UpdateAllEntryPoint(controller: self.appUpdates, summaryNotifier: nil)
         bindAvailableVisibility()
@@ -117,6 +149,8 @@ import UpdateSources
 public struct NativeClientRootView: View {
     @ObservedObject private var session: NativeClientSession
     @ObservedObject private var firstRun: NativeFirstRunController
+    /// The stacked Help & Support links' shared width, which the donation button takes too. 0: not stacked.
+    @State private var stackedLinksWidth: CGFloat = 0
 
     public init(session: NativeClientSession) {
         self.session = session
@@ -149,7 +183,7 @@ public struct NativeClientRootView: View {
             AppsListView(controller: session.appUpdates, showUpdate: { session.showUpdate(id: $0) })
                 .frame(minHeight: 440)
         case .updates:
-            AppUpdatesView(controller: session.appUpdates, automaticUpdates: session.automaticUpdates)
+            AppUpdatesView(controller: session.appUpdates, automaticUpdates: session.automaticUpdates, whatsNew: session.whatsNew)
                 .frame(minHeight: 440)
         case .available:
             AvailableView(controller: session.selfService)
@@ -190,15 +224,24 @@ public struct NativeClientRootView: View {
                     ForEach(content.links.filter { $0.url == PublicLinks.coffee }, id: \.url) { link in
                         Button(action: { session.openSupportLink(link) }) {
                             Label { Text(verbatim: link.title) } icon: { Image(systemName: "cup.and.saucer") }
+                                .frame(maxWidth: stackedLinksWidth > 0 ? .infinity : nil, alignment: .leading)
                         }
                         .buttonStyle(.borderedProminent).controlSize(.large)
+                        // Lined up with the links below when they stack; its own width beside a row of them.
+                        .frame(width: stackedLinksWidth > 0 ? stackedLinksWidth : nil)
                     }
                     Divider().padding(.vertical, 4)
                     // In a row when they fit, otherwise stacked (longer translations, larger text).
                     ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 10) { secondaryLinks }
-                        VStack(alignment: .leading, spacing: 8) { secondaryLinks }
+                        HStack(spacing: 10) { secondaryLinks(stacked: false) }
+                        // Stacked, each is as wide as the widest, so they read as one column.
+                        VStack(alignment: .leading, spacing: 8) { secondaryLinks(stacked: true) }
+                            .fixedSize(horizontal: true, vertical: false)
+                            .background(GeometryReader { proxy in
+                                Color.clear.preference(key: StackedLinksWidthKey.self, value: proxy.size.width)
+                            })
                     }
+                    .onPreferenceChange(StackedLinksWidthKey.self) { stackedLinksWidth = $0 }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
@@ -214,10 +257,11 @@ public struct NativeClientRootView: View {
     }
 
     /// Help & Support's ordinary link buttons: everything but the donation.
-    private var secondaryLinks: some View {
+    private func secondaryLinks(stacked: Bool) -> some View {
         ForEach(session.supportContent.links.filter { $0.url != PublicLinks.coffee }, id: \.url) { link in
             Button(action: { session.openSupportLink(link) }) {
                 Label { Text(verbatim: link.title) } icon: { Image(systemName: Self.symbol(for: link)) }
+                    .frame(maxWidth: stacked ? .infinity : nil, alignment: .leading)
             }
             .buttonStyle(.bordered).controlSize(.large)
             .help(Text(verbatim: link.detail))
@@ -238,4 +282,10 @@ private struct UnavailableSelfServiceInstaller: SelfServiceInstalling {
     func install(_ entry: SelfServiceEntry, progress: UpdateProgressHandler?) async throws -> FreshInstallReport {
         throw InstallRefusal.needsAdmin("Self Service is not set up in this session.")
     }
+}
+
+/// The width of Help & Support's links when stacked; nothing reports it while they sit in a row.
+private struct StackedLinksWidthKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }

@@ -82,10 +82,81 @@ private struct FakeManaged: ManagedPreferenceReading {
         rig.scheduler.start(); await rig.settle()
         try expect(installs(rig).isEmpty && s.lastRunDay == nil, "installed before 02:00")
         try expect(rig.notifier.posted.count == 1, "the early check should announce the update as usual")
-        rig.clock.advance(30 * 60); try rig.timer.fireActive(); await rig.settle()
-        try expect(installs(rig).isEmpty, "installed when the 3-hour timer had not come due")
-        rig.clock.advance(3 * 60 * 60); try rig.timer.fireActive(); await rig.settle()
-        try expect(installs(rig) == ["update Alpha quit=false"], "the 04:30 check did not install: \(installs(rig))")
+        rig.clock.advance(20 * 60); try rig.timer.fireActive(); await rig.settle()
+        try expect(installs(rig).isEmpty, "installed before the chosen time: \(installs(rig))")
+        rig.clock.advance(10 * 60 + 1); try rig.timer.fireActive(); await rig.settle()
+        try expect(installs(rig) == ["update Alpha quit=false"], "the 02:00 wake did not install: \(installs(rig))")
+    }
+
+    check("automatic: the timer also wakes at the chosen time, so the run starts there and not at the next 3-hourly check") {
+        let (s, _) = settings(time: "13:53")
+        let rig = autoRig([outcome(app("Alpha"), .updateAvailable(offer("2.0")))], now: at(11, 13, 6), settings: s)
+        rig.scheduler.start(); await rig.settle()
+        try expect(installs(rig).isEmpty && s.lastRunDay == nil, "ran before the chosen time")
+        try expect(rig.timer.active.count == 1 && abs(rig.timer.active[0].delay - (47 * 60 + 1)) < 1,
+                   "timer delay: \(rig.timer.active.map(\.delay))")
+        rig.clock.advance(47 * 60 + 1); try rig.timer.fireActive(); await rig.settle()
+        try expect(installs(rig) == ["update Alpha quit=false"] && s.lastRunDay == "2026-11-11", "13:53 run: \(installs(rig))")
+        // Today's run is done: the next timer is the ordinary one, 3 hours after that check.
+        try expect(rig.timer.active.count == 1 && rig.timer.active[0].delay > 2.9 * 3600, "next delay: \(rig.timer.active.map(\.delay))")
+    }
+
+    check("automatic: a check at the chosen time that waits for an install still happens, despite a check minutes before") {
+        let (s, _) = settings(time: "13:53")
+        let alpha = app("Alpha")
+        let rig = autoRig([outcome(alpha, .updateAvailable(offer("2.0")))], now: at(11, 13, 50), settings: s)
+        rig.installer.backups = [try backup(alpha)]
+        rig.scheduler.start(); await rig.settle()
+        try expect(installs(rig).isEmpty && s.lastRunDay == nil, "ran before the chosen time")
+        // At 13:53 a roll back is running, so the owed check waits.
+        let hold = Gate()
+        rig.installer.rollbackHandler = { _, _ in await hold.wait(); return AppUpdateReport(status: "rolled_back", fromVersion: "2.0", toVersion: "1.0", backupFolder: "/b2") }
+        rig.controller.rollBack(id: "/Fake/Alpha.app")
+        try expect(rig.controller.isWorking, "the roll back did not start")
+        // No settle while the roll back is held: it would wait for the roll back.
+        rig.clock.advance(3 * 60 + 1); try rig.timer.fireActive()
+        for _ in 0..<20 { await Task.yield() }
+        guard let retry = rig.timer.active.first(where: { $0.delay == UpdateCheckScheduler.deferDelay }) else {
+            throw CheckFailure(description: "no wait behind the roll back: \(rig.timer.active.map(\.delay))")
+        }
+        hold.open(); await rig.settle()
+        // 13:58: the last check (13:50) is under 10 minutes old, but the owed check must still go ahead.
+        rig.clock.advance(UpdateCheckScheduler.deferDelay); retry.fired = true; retry.fire(); await rig.settle()
+        try expect(s.lastRunDay == "2026-11-11", "the run slipped after waiting for the roll back: \(rig.timer.active.map(\.delay))")
+    }
+
+    check("automatic: with automatic updates off there is no extra check before the 3-hour interval") {
+        let (s, _) = settings(enabled: false, time: "13:53")
+        let rig = autoRig([outcome(app("Alpha"), .updateAvailable(offer("2.0")))], now: at(11, 13, 6), settings: s)
+        rig.scheduler.start(); await rig.settle()
+        try expect(rig.timer.active.count == 1 && rig.timer.active[0].delay > 2.9 * 3600, "timer delay: \(rig.timer.active.map(\.delay))")
+        rig.clock.advance(47 * 60 + 5); rig.wake.wake(); try rig.timer.fireActive(); await rig.settle()
+        try expect(installs(rig).isEmpty && rig.timer.active.count == 1, "an extra check ran with automatic updates off")
+    }
+
+    check("automatic: when today's run already happened there is no extra check at the chosen time") {
+        let (s, _) = settings(time: "13:53", lastRunDay: "2026-11-11")
+        let rig = autoRig([outcome(app("Alpha"), .updateAvailable(offer("2.0")))], now: at(11, 13, 6), settings: s)
+        rig.scheduler.start(); await rig.settle()
+        try expect(rig.timer.active.count == 1 && rig.timer.active[0].delay > 2.9 * 3600, "timer delay: \(rig.timer.active.map(\.delay))")
+    }
+
+    check("automatic: a chosen time already passed today gives no tight loop and one owed check at most") {
+        let (s, _) = settings(time: "13:00", lastRunDay: nil)
+        let rig = autoRig([outcome(app("Alpha"), .updateAvailable(offer("2.0")))], now: at(11, 13, 30), settings: s)
+        rig.scheduler.start(); await rig.settle()
+        // The launch check ran the automatic run at once (inside the window); nothing else is owed today.
+        try expect(installs(rig).count == 1, "launch run: \(installs(rig))")
+        try expect(rig.timer.active.count == 1 && rig.timer.active[0].delay > 2.9 * 3600, "timer delay: \(rig.timer.active.map(\.delay))")
+        // Run owed but no check since the chosen time yet: the wake check starts it, then a later wake does not check again.
+        let (s2, _) = settings(time: "13:00")
+        let rig2 = autoRig([outcome(app("Alpha"), .updateAvailable(offer("2.0")))], now: at(11, 12, 50), settings: s2)
+        rig2.scheduler.start(); await rig2.settle()
+        rig2.clock.date = at(11, 13, 30); rig2.wake.wake(); try rig2.timer.fireActive(); await rig2.settle()
+        try expect(installs(rig2).count == 1, "wake after the time: \(installs(rig2))")
+        let checks = rig2.timer.all.count
+        rig2.wake.wake(); try rig2.timer.fireActive(); await rig2.settle()
+        try expect(installs(rig2).count == 1 && rig2.timer.all.count <= checks + 2, "a second wake check ran")
     }
 
     check("automatic: a Mac that was asleep or a Patched that was not running still runs within 6 hours, not after") {

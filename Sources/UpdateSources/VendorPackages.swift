@@ -44,13 +44,16 @@ public struct VendorPackageRoute: Sendable, Equatable {
     /// digests or signature (they describe a different file). The source stays, so versions compare as before.
     public func packageOffer(for offer: UpdateOffer) -> UpdateOffer {
         UpdateOffer(displayVersion: offer.displayVersion, buildVersion: offer.buildVersion, downloadURL: packageURL,
-                    format: .pkg, source: offer.source)
+                    format: .pkg, source: offer.source, minimumAutoupdateVersion: offer.minimumAutoupdateVersion,
+                    informational: offer.informational)
     }
 }
 
-/// Compiled-in constants: nothing is read from disk or the network to build this list.
+/// The routes in use come from the curated catalogue (`CuratedCatalogue.active`): the compiled-in `baselineRoutes`
+/// below until a verified catalogue has been downloaded.
 public enum VendorPackages {
-    public static let routes: [String: VendorPackageRoute] = [
+    /// Compiled-in constants: nothing is read from disk or the network to build this list.
+    public static let baselineRoutes: [String: VendorPackageRoute] = [
         // Google Chrome: Developer ID Installer: Google LLC (EQHXZ8M8AV), notarised, about 280 MB.
         "com.google.Chrome": VendorPackageRoute(
             bundleID: "com.google.Chrome",
@@ -59,6 +62,8 @@ public enum VendorPackages {
             installPath: "/Applications/Google Chrome.app",
             teamID: "EQHXZ8M8AV"),
     ]
+
+    public static var routes: [String: VendorPackageRoute] { CuratedCatalogue.active.vendorPackages }
 
     public static func route(forBundleID bundleID: String?) -> VendorPackageRoute? {
         bundleID.flatMap { routes[$0] }

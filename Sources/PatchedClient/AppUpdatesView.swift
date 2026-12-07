@@ -18,10 +18,14 @@ public struct AppUpdatesView: View {
     @ObservedObject private var controller: AppUpdatesController
     /// For the one-time "Patched can update itself next time" offer. nil: never shown.
     private let automaticUpdates: AutomaticUpdateSettings?
+    /// For the once-per-version "You're running Patched X" line. nil: never shown.
+    private let whatsNew: WhatsNewNotice?
 
-    public init(controller: AppUpdatesController, automaticUpdates: AutomaticUpdateSettings? = nil) {
+    public init(controller: AppUpdatesController, automaticUpdates: AutomaticUpdateSettings? = nil,
+                whatsNew: WhatsNewNotice? = nil) {
         self.controller = controller
         self.automaticUpdates = automaticUpdates
+        self.whatsNew = whatsNew
     }
 
     public var body: some View {
@@ -35,9 +39,11 @@ public struct AppUpdatesView: View {
                     ProgressView().controlSize(.small)
                     button("Cancel", enabled: true, prominent: false) { controller.cancelCheck() }
                 }
-                button("Update All", enabled: controller.canUpdateAll, prominent: false) { controller.updateAll() }
-                button(controller.phase == .checking ? "Checking…" : (controller.hasChecked ? "Check again" : "Check for Updates"),
-                       enabled: controller.canCheck, prominent: true) { controller.check() }
+                button("Update All", column: UpdatesButtonColumn.leading, enabled: controller.canUpdateAll, prominent: false) { controller.updateAll() }
+                button(controller.phase == .checking ? "Checking…" : (controller.hasChecked ? "Check Again" : "Check for Updates"),
+                       column: UpdatesButtonColumn.trailing, enabled: controller.canCheck, prominent: true) { controller.check() }
+                // Leaves room for the rows' "…" menu, so these buttons line up with the rows' own buttons.
+                MoreActionsMenuSpacer().padding(.leading, 12 - 8)
             }
             if let notice = controller.notice {
                 Text(verbatim: notice).font(.callout).foregroundStyle(.secondary)
@@ -49,21 +55,23 @@ public struct AppUpdatesView: View {
             }
             if let own = controller.selfUpdate {
                 controller.selfUpdateLine(own)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .bannerInsetsAlignedWithRowButtons()
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BrandAccent.color.opacity(0.12)))
             }
+            if let whatsNew { WhatsNewNoticeView(notice: whatsNew) }
             if let automaticUpdates { SelfUpdateOfferNote(settings: automaticUpdates) }
             if let failure = controller.ignoreEditFailure {
                 IgnoreEditFailureBanner(message: failure) { controller.dismissIgnoreEditFailure() }
             }
             if !controller.unreadableJournals.isEmpty { unreadableBanner }
-            if controller.unfinishedCount > 0 { recoverBanner }
+            // An update in progress has a journal of its own until it ends, so the banner waits for the run to finish.
+            if controller.unfinishedCount > 0 && !controller.isWorking { recoverBanner }
             if let message = controller.recoveryMessage {
                 Text(verbatim: message).font(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
             }
             Divider()
             ScrollViewReader { proxy in
-                ScrollView {
+                MarginScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         // Pinned at the top. It only opens Software Update or Apple's notes pages; it is never part of Update All.
                         if let notice = controller.macOSNotice {
@@ -79,7 +87,6 @@ public struct AppUpdatesView: View {
                             Divider()
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 // A row picked in the menu: bring it into view and mark it. Nothing is started.
                 .onChange(of: controller.focusRequest) { _ in
@@ -91,7 +98,7 @@ public struct AppUpdatesView: View {
                 }
             }
         }
-        .padding(20)
+        .padding(MarginScrollView<EmptyView>.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task { await controller.refreshInstallerState() }
         .alert(Text("App is open"),
@@ -99,6 +106,14 @@ public struct AppUpdatesView: View {
                presenting: controller.pendingQuit) { _ in
             Button("Cancel", role: .cancel) { controller.cancelQuit() }
             Button("Quit and Continue") { controller.confirmQuit() }
+        } message: { pending in
+            Text(verbatim: pending.message)
+        }
+        .alert(Text(verbatim: controller.pendingUpgrade?.title ?? ""),
+               isPresented: Binding(get: { controller.pendingUpgrade != nil }, set: { if !$0 { controller.cancelUpgrade() } }),
+               presenting: controller.pendingUpgrade) { _ in
+            Button("Cancel", role: .cancel) { controller.cancelUpgrade() }
+            Button("Upgrade") { controller.confirmUpgrade() }
         } message: { pending in
             Text(verbatim: pending.message)
         }
@@ -136,8 +151,11 @@ public struct AppUpdatesView: View {
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.orange.opacity(0.18)))
     }
 
-    private func button(_ title: LocalizedStringKey, enabled: Bool, prominent: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(title) }
+    private func button(_ title: LocalizedStringKey, column: [LocalizedStringKey]? = nil, enabled: Bool, prominent: Bool,
+                        action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            if let column { ColumnButtonLabel(Text(title), column: column) } else { Text(title) }
+        }
             .borderedButton(prominent: prominent)
             .disabled(!enabled)
     }
@@ -200,10 +218,10 @@ private struct AppUpdateRowView: View {
                         Button("Hide") { controller.ignore(id: row.id) }.disabled(!controller.canIgnore(row))
                     }
                 } label: { Image(systemName: "ellipsis.circle").accessibilityLabel(Text("More actions for \(row.name)")) }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .moreActionsMenuStyle()
             } else {
                 Menu {} label: { Image(systemName: "ellipsis.circle") }
-                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .moreActionsMenuStyle()
                     .hidden().disabled(true).accessibilityHidden(true)
             }
         }
@@ -232,6 +250,9 @@ private struct AppUpdateRowView: View {
                     Text(verbatim: row.progressText ?? String(localized: "Updating…"))
                         .accessibilityLabel(Text(verbatim: row.name + ": " + (row.progressText ?? String(localized: "Updating"))))
                 }
+                if let note = row.quitNote {
+                    Text(verbatim: note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }.font(.callout)
         case .rollingBack:
             HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Rolling back…") }.font(.callout)
@@ -256,7 +277,7 @@ private struct AppUpdateRowView: View {
                 Button(action: { controller.update(id: row.id) }) { Text(verbatim: row.updateActionTitle) }
                     .buttonStyle(.borderedProminent)
                     .disabled(!enabled)
-                    .accessibilityLabel(Text("Update \(row.name)"))
+                    .accessibilityLabel(row.isMajorUpgrade ? Text("Upgrade \(row.name)") : Text("Update \(row.name)"))
             }
             if controller.canCancelUpdate(row) {
                 Button(action: { controller.cancelUpdate(id: row.id) }) { Text("Cancel") }
@@ -315,7 +336,7 @@ private struct MacOSUpdateRowView: View {
                 // Apple's own pages, opened in the browser on a click. Patched requests nothing from them.
                 HStack(spacing: 12) {
                     if let whatsNew = notice.whatsNewURL {
-                        Button(action: { controller.openMacOSNotes(whatsNew) }) { Text("What's new") }
+                        Button(action: { controller.openMacOSNotes(whatsNew) }) { Text("What's New") }
                             .accessibilityLabel(Text(verbatim: notice.whatsNewAccessibilityLabel))
                     }
                     Button(action: { controller.openMacOSNotes(notice.securityNotesURL) }) { Text("Security notes") }
@@ -329,10 +350,10 @@ private struct MacOSUpdateRowView: View {
                 .accessibilityLabel(Text("Open Software Update in System Settings"))
             // Not now sits in the same … menu as the app rows' Hide, so this row's button lines up with theirs.
             Menu {
-                Button(action: { controller.hideMacOSUpdate() }) { Text("Not now") }
+                Button(action: { controller.hideMacOSUpdate() }) { Text("Not Now") }
                     .accessibilityLabel(Text("Hide the macOS update until the next version"))
             } label: { Image(systemName: "ellipsis.circle").accessibilityLabel(Text("More actions for macOS")) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .moreActionsMenuStyle()
         }
         .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -411,11 +432,14 @@ extension View {
 }
 
 /// The app menu's Updates menu: Check Now (⌘R) and Update All, with the same actions and enabled rules as the
-/// Updates screen's buttons. Choosing one is the explicit click; showing the menu starts nothing.
+/// Updates screen's buttons, and Show Update Question while the open apps question is on screen (the panel never
+/// takes keyboard focus by itself, so this is the keyboard's way to it). Choosing one is the explicit click; showing
+/// the menu starts nothing.
 public struct NativeClientUpdatesCommands: View {
     @ObservedObject private var controller: AppUpdatesController
+    private let session: NativeClientSession
 
-    public init(session: NativeClientSession) { controller = session.appUpdates }
+    public init(session: NativeClientSession) { controller = session.appUpdates; self.session = session }
 
     public var body: some View {
         Button("Check Now") { controller.check() }
@@ -423,6 +447,42 @@ public struct NativeClientUpdatesCommands: View {
             .disabled(!controller.canCheck)
         Button("Update All") { controller.updateAll() }
             .disabled(!controller.canUpdateAll)
+        if let enforced = session.enforcedUpdates { UpdateQuestionCommand(enforced: enforced) { session.showUpdateQuestion() } }
+    }
+}
+
+/// "Show Update Question", listed only while a question is on screen. Its own view so it observes the question.
+private struct UpdateQuestionCommand: View {
+    @ObservedObject var enforced: EnforcedUpdates
+    let show: () -> Void
+
+    var body: some View {
+        if enforced.prompt != nil {
+            Divider()
+            Button(EnforcedUpdatePrompt.showQuestionTitle, action: show)
+        }
+    }
+}
+
+/// The "You're running Patched X" line: once per version, until What's new or Dismiss.
+@_spi(Testing) public struct WhatsNewNoticeView: View {
+    @ObservedObject var notice: WhatsNewNotice
+    public init(notice: WhatsNewNotice) { self.notice = notice }
+
+    public var body: some View {
+        if notice.isShowing {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(String(localized: "You're running Patched \(notice.version ?? "").")).font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button(action: { notice.dismiss() }) { ColumnButtonLabel(Text("Dismiss"), column: UpdatesButtonColumn.leading) }
+                    .borderedButton(prominent: false)
+                Button(action: { notice.openNotes() }) { ColumnButtonLabel(Text("What's New"), column: UpdatesButtonColumn.trailing) }
+                    .borderedButton(prominent: false)
+            }
+            .bannerInsetsAlignedWithRowButtons()
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BrandAccent.color.opacity(0.08)))
+        }
     }
 }
 
@@ -438,14 +498,40 @@ public struct NativeClientUpdatesCommands: View {
                 Text(verbatim: settings.selfUpdateNoteText).font(.callout)
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
-                Button(action: { settings.declineSelfUpdateNote() }) { Text("Not now") }
+                Button(action: { settings.declineSelfUpdateNote() }) { ColumnButtonLabel(Text("Not Now"), column: UpdatesButtonColumn.leading) }
                     .borderedButton(prominent: false)
-                Button(action: { settings.acceptSelfUpdateNote() }) { Text(verbatim: settings.selfUpdateNoteAcceptTitle) }
-                    .borderedButton(prominent: true)
+                Button(action: { settings.acceptSelfUpdateNote() }) {
+                    ColumnButtonLabel(Text(verbatim: settings.selfUpdateNoteAcceptTitle), column: UpdatesButtonColumn.trailing)
+                }
+                    .borderedButton(prominent: false)
             }
-            .padding(.horizontal, 10).padding(.vertical, 6)
+            .bannerInsetsAlignedWithRowButtons()
             .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BrandAccent.color.opacity(0.08)))
             .onAppear { settings.selfUpdateNoteShown() }
+        }
+    }
+}
+
+/// The Updates screen's two button columns, the header's and the tinted lines' below it. Each button is as wide as the
+/// widest title its column can show, so the columns line up and the header does not shift when Check for Updates
+/// becomes Check Again.
+enum UpdatesButtonColumn {
+    static var leading: [LocalizedStringKey] { ["Update All", "Dismiss", "Not Now"] }
+    static var trailing: [LocalizedStringKey] { ["Check for Updates", "Check Again", "Checking…", "What's New", "Turn On"] }
+}
+
+/// A button title sized to the widest of `column`: the others are laid out invisibly behind it.
+struct ColumnButtonLabel: View {
+    let title: Text
+    let column: [LocalizedStringKey]
+    init(_ title: Text, column: [LocalizedStringKey]) { self.title = title; self.column = column }
+
+    var body: some View {
+        ZStack {
+            ForEach(column.indices, id: \.self) { index in
+                Text(column[index]).hidden().accessibilityHidden(true)
+            }
+            title
         }
     }
 }

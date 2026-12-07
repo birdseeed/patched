@@ -46,12 +46,20 @@ public enum NotificationPermission: Equatable, Sendable { case unknown, notDeter
 /// login, notifications, the version), Updates (how checking works, automatic updates) and macOS (macOS update
 /// reminders). The window title follows the chosen page.
 public struct SettingsView: View {
-    public static let scheduleText = String(localized: "Patched checks for updates when it opens and every 3 hours. It only installs updates on its own if you turn on automatic updates below.")
-    public static let automaticDetailText = String(localized: "Once a day at this time, or at the first check after it (within 6 hours, and not past midnight), Patched installs updates for apps you can replace without admin rights, after the same checks as Update All. It skips open apps, installer packages, App Store apps, hidden apps and apps that need admin rights. It updates Patched itself only when \"Also update Patched itself\" is on. You can roll back any app update.")
+    /// The FAQ's automatic updates answer, which carries the detail these short lines leave out.
+    static let updatesFAQURL = URL(string: "https://patched.im/faq#automatic-updates")!
+    public static let scheduleText = String(localized: "Patched checks for updates when it opens and every 3 hours.")
+    public static let automaticDetailText = String(localized: "Once a day, Patched installs updates it can make without admin rights. You can roll back any app update.")
+    /// Under "Make open apps update".
+    public static let openAppsDetailText = String(localized: "Open apps are skipped unless this is on. Then Patched asks you to quit them, updates them and reopens them. It never force quits.")
     @ObservedObject private var automaticUpdates: AutomaticUpdateSettings
+    @Environment(\.openURL) private var openURL
     @ObservedObject private var openAtLogin: OpenAtLoginController
     @ObservedObject private var notifications: NotificationStatusController
     @ObservedObject private var macOSReminders: MacOSReminderSettings
+    @ObservedObject private var backupRetention: BackupRetentionSettings
+    /// The controller that measures and deletes backups. nil hides the Backups section.
+    private let backups: AppUpdatesController?
     private let openNotificationSettings: () -> Void
     private let version: String?
     /// "Uninstall Patched…": asks in an alert, then removes Patched's files and the app. Nil hides the section.
@@ -60,9 +68,13 @@ public struct SettingsView: View {
     public init(openAtLogin: OpenAtLoginController, notifications: NotificationStatusController,
                 automaticUpdates: AutomaticUpdateSettings,
                 macOSReminders: MacOSReminderSettings = MacOSReminderSettings(store: MemoryMacOSReminderStore()),
+                backupRetention: BackupRetentionSettings = BackupRetentionSettings(store: MemoryBackupRetentionStore()),
+                backups: AppUpdatesController? = nil,
                 version: String?, openNotificationSettings: @escaping () -> Void,
                 startUninstall: (() -> Void)? = nil) {
         self.automaticUpdates = automaticUpdates
+        self.backupRetention = backupRetention
+        self.backups = backups
         self.macOSReminders = macOSReminders
         self.openAtLogin = openAtLogin
         self.notifications = notifications
@@ -122,7 +134,7 @@ public struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .background(SettingsWindowTitle(title: pane.title))
-        .onAppear { openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh(); macOSReminders.refresh() }
+        .onAppear { openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh(); macOSReminders.refresh(); backupRetention.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh()
         }
@@ -154,6 +166,11 @@ public struct SettingsView: View {
         .formStyle(.grouped)
     }
 
+    /// Directly under a setting that the organisation manages, so it is clear which one is locked.
+    @ViewBuilder private func lockedNote(_ locked: Bool) -> some View {
+        if locked { Text(verbatim: AutomaticUpdateSettings.lockedNote).font(.callout).foregroundStyle(.secondary) }
+    }
+
     /// How checking works and automatic updates.
     private var updates: some View {
         Form {
@@ -165,21 +182,50 @@ public struct SettingsView: View {
                     Text("Install updates automatically")
                 }
                 .disabled(automaticUpdates.enabledLocked)
+                lockedNote(automaticUpdates.enabledLocked)
                 // Independent of the switch above: it can be on while app updates are not automatic.
                 Toggle(isOn: Binding(get: { automaticUpdates.selfUpdatesEnabled }, set: { automaticUpdates.setSelfUpdatesEnabled($0) })) {
                     Text("Also update Patched itself")
                 }
                 .disabled(!automaticUpdates.canChangeSelfUpdates)
+                lockedNote(automaticUpdates.selfUpdatesLocked)
                 DatePicker(selection: timeBinding, displayedComponents: .hourAndMinute) { Text("Time") }
                     .disabled(automaticUpdates.timeLocked || !(automaticUpdates.isEnabled || automaticUpdates.selfUpdatesEnabled))
-                if automaticUpdates.enabledLocked || automaticUpdates.timeLocked || automaticUpdates.selfUpdatesLocked {
-                    Text(verbatim: AutomaticUpdateSettings.lockedNote).foregroundStyle(.secondary)
-                }
+                lockedNote(automaticUpdates.timeLocked)
                 if automaticUpdates.managedValueIgnored {
                     Text(verbatim: AutomaticUpdateSettings.invalidNote).foregroundStyle(.secondary)
                 }
                 Text(verbatim: Self.automaticDetailText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text(verbatim: AutomaticUpdateSettings.selfUpdatesDetailText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Section(header: Text("Open apps")) {
+                // Only while automatic updates are on; off by default.
+                Picker(selection: Binding(get: { automaticUpdates.openAppDeferrals }, set: { automaticUpdates.setOpenAppDeferrals($0) })) {
+                    ForEach(Self.choices(OpenAppEnforcement.deferralChoices, including: automaticUpdates.openAppDeferrals), id: \.self) { value in
+                        Text(verbatim: OpenAppEnforcement.deferralTitle(value)).tag(value)
+                    }
+                } label: { Text("Make open apps update") }
+                .disabled(!automaticUpdates.canChangeOpenAppDeferrals)
+                lockedNote(automaticUpdates.openAppDeferralsLocked)
+                Picker(selection: Binding(get: { automaticUpdates.openAppCountdownMinutes },
+                                          set: { automaticUpdates.setOpenAppCountdownMinutes($0) })) {
+                    ForEach(Self.choices(OpenAppEnforcement.countdownChoices, including: automaticUpdates.openAppCountdownMinutes), id: \.self) { value in
+                        Text(verbatim: OpenAppEnforcement.countdownTitle(value)).tag(value)
+                    }
+                } label: { Text("Countdown before quitting") }
+                .disabled(!automaticUpdates.canChangeOpenAppCountdown)
+                lockedNote(automaticUpdates.openAppCountdownLocked)
+                if automaticUpdates.openAppValueIgnored {
+                    Text(verbatim: AutomaticUpdateSettings.openAppInvalidNote).foregroundStyle(.secondary)
+                }
+                Text(verbatim: Self.openAppsDetailText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if let backups { BackupsSettingsSection(controller: backups, retention: backupRetention) }
+            // The full rules (what is skipped, timing, the 24-hour wait for Patched itself) live in the FAQ.
+            Section {
+                LabeledContent {
+                    Button("Learn More…") { openURL(Self.updatesFAQURL) }
+                } label: { Text("How automatic updates work") }
             }
         }
         .formStyle(.grouped)
@@ -202,6 +248,11 @@ public struct SettingsView: View {
         .formStyle(.grouped)
     }
 
+    /// A picker's choices, with a value set by an organisation added in order when it is not one of them.
+    static func choices(_ base: [Int], including value: Int) -> [Int] {
+        base.contains(value) ? base : (base + [value]).sorted()
+    }
+
     /// The picker works in dates; the setting is an hour and minute.
     private var timeBinding: Binding<Date> {
         Binding(get: {
@@ -214,6 +265,66 @@ public struct SettingsView: View {
     }
 }
 
+/// Settings › Updates › Backups: what the kept backups use, how long to keep them, and a way to clear or look at them.
+/// The size is measured off the main actor when the page appears (the publisher below delivers the current value at once) and again whenever an operation (a delete, an
+/// update) ends.
+struct BackupsSettingsSection: View {
+    @ObservedObject var controller: AppUpdatesController
+    @ObservedObject var retention: BackupRetentionSettings
+    @State private var confirmingDelete = false
+
+    private var deleteDisabledByActivity: Bool { controller.isWorking || controller.phase != .idle }
+
+    /// Names the size when it is known, and says plainly that the delete cannot be undone.
+    private var deleteMessage: Text {
+        let consequence = String(localized: "You won't be able to roll back the apps Patched has updated, and this can't be undone.")
+        guard let usage = controller.backupUsage, !usage.isEmpty else { return Text(verbatim: consequence) }
+        let size = usage.sizeText
+        return Text(verbatim: String(localized: "This frees \(size).") + " " + consequence)
+    }
+
+    var body: some View {
+        let usage = controller.backupUsage
+        Section(header: Text("Backups")) {
+            LabeledContent { Text(verbatim: usage?.valueText ?? String(localized: "Measuring…")) } label: { Text("Space used") }
+            Picker(selection: Binding(get: { retention.retention }, set: { value in
+                retention.setRetention(value)
+                // A shorter choice applies at once, not only at the next check.
+                Task { await controller.applyBackupRetention(); await controller.refreshBackupUsage() }
+            })) {
+                ForEach(BackupRetention.allCases, id: \.self) { choice in Text(verbatim: choice.title).tag(choice) }
+            } label: { Text("Keep backups") }
+            HStack {
+                Button { confirmingDelete = true } label: { Text("Delete Backups…") }
+                    .disabled(deleteDisabledByActivity || usage?.isEmpty != false)
+                    // A disabled button gives no reason by itself; say why when it is the activity that blocks it.
+                    .help(deleteDisabledByActivity
+                          ? String(localized: "Available when Patched isn't updating or checking.")
+                          : String(localized: "Deletes every backup Patched keeps."))
+                Button { controller.showBackupsInFinder() } label: { Text("Show in Finder") }
+                    .disabled(usage?.isEmpty != false)
+            }
+            if let note = controller.backupCleanupNote {
+                Text(verbatim: note).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Text(verbatim: BackupRetentionSettings.detailText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        // Measured once when the section appears, and again each time an operation ends. Not `onReceive` on
+        // `$isWorking`: a publisher built in `body` is subscribed afresh on every update and replays `false`, so each
+        // measurement re-rendered the section and started the next one (a full walk of the backups folder, nonstop).
+        .task { await controller.refreshBackupUsage() }
+        .onChange(of: controller.isWorking) { working in
+            if !working { Task { await controller.refreshBackupUsage() } }
+        }
+        .alert(Text("Delete all backups?"), isPresented: $confirmingDelete) {
+            Button(role: .destructive) { controller.deleteAllBackups() } label: { Text("Delete Backups") }
+            Button(role: .cancel) {} label: { Text("Cancel") }
+        } message: {
+            deleteMessage
+        }
+    }
+}
+
 /// The Settings scene's content over the shared session. Showing it reads the login-item and notification
 /// status only; it starts no check.
 public struct NativeClientSettingsView: View {
@@ -223,6 +334,7 @@ public struct NativeClientSettingsView: View {
     public var body: some View {
         SettingsView(openAtLogin: session.openAtLogin, notifications: session.notificationStatus,
                      automaticUpdates: session.automaticUpdates, macOSReminders: session.macOSReminders,
+                     backupRetention: session.backupRetention, backups: session.appUpdates,
                      version: NativeClientSession.appVersion, openNotificationSettings: { session.openNotificationSettings() },
                      startUninstall: { Task { await UninstallFlow.system().run() } })
             .frame(width: 640, height: 600)

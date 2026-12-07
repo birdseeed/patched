@@ -69,13 +69,17 @@ Use **Open at login** in Settings to have the installed app start when you log i
 Settings also shows whether notifications are on, with a button to open macOS
 Notification Settings.
 
+A **major upgrade** (a new major version, which may need a new or paid licence) is shown as "Upgrade available" with an **Upgrade…** button, and installs only after you confirm it for that one app. Update All, automatic updates and `patched update --all` leave it alone. Patched follows the developer's own Sparkle markers when the feed has them (`sparkle:minimumAutoupdateVersion` and `sparkle:informationalUpdate`); otherwise a rise in the first number of the version (2.10 to 3.0, or 2025.3 to 2026.1) counts as a major upgrade. Rapid-release numbering such as 134 to 135 does not.
+
 Mac App Store apps are reported but never installed by Patched: it asks Apple's public App Store lookup for the latest version (only the bundle IDs of your App Store apps are sent, and only to Apple; hide an app on the Applications screen, or ignore it in the catalogue, to stop that) and tells you to update it in the App Store.
 
-Patched includes update feeds for a few apps that don't publish their own (ChatGPT and Ghostty); an entry in your own `catalogue.json` for the same app overrides them.
+Patched keeps a small curated catalogue of per-app knowledge: update feeds for apps that don't publish their own (ChatGPT and Ghostty), the Homebrew cask to use where matching can't confirm one, helpers that are updated with another app (such as Acrobat Distiller), and developer installer packages for apps owned by the system (Google Chrome). A copy is built into the app. At most once a day Patched also makes one anonymous request for the current version, [`catalogue/catalogue.json`](catalogue/catalogue.json) in this repository (from `raw.githubusercontent.com`, with its `.sig`), so it can learn about more apps without a new release. It uses a downloaded copy only if its Ed25519 signature verifies with the release key built into Patched, it has not expired, and its serial is not lower than one already accepted; otherwise it keeps the last good copy, or the built-in one. The catalogue only says where to look: every update still has to pass the usual Team ID, notarisation and Sparkle signature checks. An entry in your own `catalogue.json` for the same app always overrides it.
+
+If Patched finds no update source for an app, or only an unconfirmed one, its … menu on the Applications screen has **Report Missing App…**. A click checks that app again, copies a short report to the clipboard and opens a pre-filled issue on this repository in your browser. The report holds the app's name, file name, bundle ID and version, the Patched and macOS versions, and the `patched check --explain` reasoning for the app (the feeds it looked at and the App Store storefront it used). It never includes the app's full path or your account name. Patched sends nothing itself: you read the issue and choose whether to submit it, or paste the report into an email to hello@patched.im instead.
 
 Patched also tells you when a newer Patched release exists. On the same schedule (when it opens, every three hours and on Check Now) it makes a single anonymous request to GitHub for the latest release of this repository (`api.github.com/repos/birdseeed/patched/releases/latest`). The request carries no identifying data beyond a plain `Patched/<version>` User-Agent. If the release is newer than the app you are running, the menu and the Updates screen show "Patched 0.2.0 is available" with a **Download** button, and you get one notification per new version. Download opens that release's page on GitHub in your browser, only when you click it.
 
-Patched also tells you when a macOS update is waiting. On the same schedule, and on a plain `patched check`, it makes one more anonymous request, to Apple's public list of OS versions (`gdmf.apple.com/v2/pmv`), with the same plain `Patched/<version>` User-Agent and nothing else. It only counts versions that list your Mac. It also reads `/Library/Preferences/com.apple.SoftwareUpdate.plist`, which needs no network, and uses that on its own when Apple's list cannot be reached. A pinned macOS row at the top of Updates shows the update, and **Open Software Update** opens System Settings, where Apple's own updater installs it. **What's new** and **Security notes** open Apple's own pages in your browser; Patched makes no requests to them. Patched never downloads or installs macOS, and Update All, automatic updates and `patched update` leave the macOS row out. A new major version is shown without notifications; for an update within the version you run, you get one notification, and Settings can remind you every 1, 3 or 7 days (off by default).
+Patched also tells you when a macOS update is waiting. On the same schedule, and on a plain `patched check`, it makes one more anonymous request, to Apple's public list of OS versions (`gdmf.apple.com/v2/pmv`), with the same plain `Patched/<version>` User-Agent and nothing else. It only counts versions that list your Mac. It also reads `/Library/Preferences/com.apple.SoftwareUpdate.plist`, which needs no network, and uses that on its own when Apple's list cannot be reached. A pinned macOS row at the top of Updates shows the update, and **Open Software Update** opens System Settings, where Apple's own updater installs it. **What's New** and **Security notes** open Apple's own pages in your browser; Patched makes no requests to them. Patched never downloads or installs macOS, and Update All, automatic updates and `patched update` leave the macOS row out. A new major version is shown without notifications; for an update within the version you run, you get one notification, and Settings can remind you every 1, 3 or 7 days (off by default).
 
 Patched can also update itself, normally only when you ask. Next to **Download** there is an **Update** button (and an **Update…** button on the notification). It asks "Update Patched to 0.2.0? Patched will quit and reopen." and does nothing until you confirm. Then it downloads that release's ZIP from GitHub, checks it against an Ed25519 signature made with my release key (the public half is built into Patched), checks the new app's bundle ID, version and code signature, swaps it in for the running Patched, keeps the previous version as a backup, and reopens. If any check fails, the installed Patched is left as it was. If replacing Patched would need administrator rights, it opens the release page instead. Scheduled checks, Update All and the command line never install Patched. The one exception is the opt-in "Also update Patched itself", which works with or without automatic app updates (see below).
 
@@ -88,6 +92,17 @@ state without overwriting an existing destination. An unfinished transaction
 must be recovered before migration can finish. See
 [THREAT-MODEL.md](THREAT-MODEL.md) for migration and recovery details.
 
+Backups are the version an update replaced, kept so you can roll back. Each app's backup
+is replaced at its next update, and big apps can add up to gigabytes. **Settings > Updates
+> Backups** shows what they use and has a **Keep backups** choice: until the app's next
+update (the default, which never deletes anything extra), for 30 days, for 7 days, or
+don't keep. Older backups are deleted after a check or an update run; with "Don't keep" an
+app's backup goes as soon as its update has finished. **Delete Backups…** clears them all
+after you confirm, and **Show in Finder** opens the folder. A backup that an unfinished
+update, roll back or recovery still names is never deleted, and nothing is deleted at all
+while a journal cannot be read or a transaction is not finished. Patched's own previous
+version (kept after a self-update, only to be put back by hand) follows the same rules.
+
 ## Automatic updates at a set time
 
 Off by default. "Install updates automatically", in first-run setup and in Settings (the
@@ -96,9 +111,10 @@ until you choose Update", and it only happens if you switch it on.
 
 It installs what Update All installs: updates to apps you can replace without admin rights,
 rechecked just before each install with every usual check. It never installs installer
-packages, apps that need admin rights, hidden apps or Mac App Store apps, and it installs
-Patched itself only with the box below ticked. It never quits an app: open apps are skipped, listed in the summary and still offered on the
-Updates screen. It runs at the first check at or after the chosen time, at most once a day.
+packages, apps that need admin rights, major upgrades, hidden apps or Mac App Store apps, and it installs
+Patched itself only with the box below ticked. It never quits an app unless you or your organisation turn on
+enforced updates (below), and it never force quits: otherwise open apps are skipped, listed in the summary and still
+offered on the Updates screen. Patched checks at the chosen time (within about a minute of it) and runs then, at most once a day.
 If the Mac was asleep or Patched was not running, it still runs at the first check within
 6 hours of that time, and not past midnight (a 23:00 setting has one hour), otherwise it waits
 for the next day. It does not wake the Mac. It waits while an install, roll back or recovery
@@ -106,6 +122,20 @@ is running, while installing is blocked or a question is open, and skips a check
 failed offline. Updates it leaves out are announced in the usual "updates available"
 notification. You get one summary notification, only when something was updated, failed or
 was skipped because the app was open. Roll back works as for any update.
+
+"Make open apps update" (enforced updates, in Settings › Updates, off by default and only while automatic updates
+are on) is for Macs where some apps are open almost all the time, so the daily run would skip them for ever. With it
+on, an open app the run would have updated is asked about instead, in a small Patched window: "Google Chrome needs to
+quit to update." with **Update Now** and **Not Now (2 left)**. Each Not Now uses one of the Not Nows you allow for that
+update, and the question comes back at the next daily run, not sooner. A newer version of the app starts a fresh count.
+When none are left the window counts down: "Google Chrome will quit in 10:00 to update." At zero, or on Update Now,
+Patched asks the app to quit, updates it and opens it again, as a confirmed Update does. It only ever asks politely
+and never force quits: an app that stops to ask about unsaved work stays open, History says "Couldn't quit, app is
+waiting for you", and it is tried again at the next daily run. Several open apps share one question and one countdown.
+Patched only asks, and the countdown only runs, while someone is at the Mac (screen unlocked, awake, recent keyboard
+or mouse use); a run at 02:00 with nobody there asks at the first check after you are back. Only apps the daily run
+would install are ever asked about: never installer packages, admin apps, App Store apps, hidden apps or Patched
+itself. History records each Not Now and each "Quit after the final deferral".
 
 "Also update Patched itself", beside it (off by default), lets the daily run at the same chosen
 time update Patched. It works on its own: with automatic app updates off, the run at that time
@@ -131,7 +161,7 @@ and the usual Update button stays on offer. A release that was tried automatical
 installs it, and a newer version or a new upload is tried as usual. Pressing Stop during the
 run also cancels Patched's own update that day. Update All, ordinary checks and the command line still never
 install Patched. Updating Patched by hand works as soon as a version appears, and once, after
-you update Patched by hand, the Updates screen offers to turn this on ("Turn on" or "Not now";
+you update Patched by hand, the Updates screen offers to turn this on ("Turn On" or "Not Now";
 it is not shown again either way, nor when your organisation manages these settings). Turn on
 ticks only this box; it never turns on automatic app updates. Before 0.5.3 the box only counted while automatic
 updates were on, so on upgrade a tick left over with automatic updates off is cleared once
@@ -156,6 +186,8 @@ preference domain (managed preferences). A minimal payload, with a placeholder U
               <key>AutomaticUpdatesEnabled</key><true/>
               <key>AutomaticUpdatesTime</key><string>02:00</string>
               <key>AutomaticSelfUpdatesEnabled</key><false/>
+              <key>OpenAppDeferrals</key><integer>3</integer>
+              <key>OpenAppCountdownMinutes</key><integer>10</integer>
             </dict>
           </dict></array>
         </dict>
@@ -169,6 +201,8 @@ Writing to `/Library/Managed Preferences` by hand is for testing only.
 | `AutomaticUpdatesEnabled` | Boolean | `true` turns it on, `false` turns it off. |
 | `AutomaticUpdatesTime` | String | Time of day as `HH:mm`, 24-hour, for example `02:00`. |
 | `AutomaticSelfUpdatesEnabled` | Boolean | `true` updates Patched itself in the daily run, whether or not automatic app updates are on; `false` never does. |
+| `OpenAppDeferrals` | Integer, 0 to 10 | Enforced updates: how many times an open app's update may be put off before the final countdown. 0 or absent: off, open apps are skipped. Only works while automatic updates are on. |
+| `OpenAppCountdownMinutes` | Integer, 1 to 60 | Length of the final countdown. Default 10. |
 
 A managed value locks that control in Settings with "Set by your organisation". A value of the
 wrong type is not used. For `AutomaticUpdatesEnabled` and `AutomaticSelfUpdatesEnabled` that fails
@@ -177,7 +211,9 @@ automatic updates off (or sets an invalid value) and does not manage `AutomaticS
 Patched's own automatic update is off and locked too; set `AutomaticSelfUpdatesEnabled` to `true`
 to keep Patched updating itself while app updates stay manual. A time that is not exactly `HH:mm` (`2:00`, `24:00`
 and `02:00:00` are all refused) is ignored: the user's own time, or 02:00, applies and Settings
-says a managed value was ignored. Only values that are forced count, so a plain user default never locks anything.
+says a managed value was ignored. An invalid `OpenAppDeferrals` or `OpenAppCountdownMinutes` (a string, any number that isn't a whole number,
+a boolean or a number out of range) fails safe the other way, by quitting nothing: enforced updates are off and
+locked, and Settings says the value was ignored. Only values that are forced count, so a plain user default never locks anything.
 See `THREAT-MODEL.md`, "Automatic updates".
 
 ## History
@@ -440,7 +476,10 @@ For an update, Patched uses the installed app's signed Team ID as its identity
 pin. It requires HTTPS, including redirects, streams downloads into a private
 folder, applies a size limit, and checks available feed length and SHA-256 or
 SHA-512 hashes. When an installed app supplies a Sparkle EdDSA public key, the
-download must also have a valid EdDSA signature.
+download must also have a valid EdDSA signature. If the developer has changed
+keys, Patched follows Sparkle's rule: the new app must be signed by the same
+Developer ID team and notarised, and the download must verify against the key the
+new app carries.
 
 The candidate app must have the same bundle ID, contain no symlinks escaping the
 app, pass strict code-signature checks, use the pinned Team ID, pass Apple's

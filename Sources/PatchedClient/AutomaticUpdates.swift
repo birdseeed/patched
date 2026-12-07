@@ -122,6 +122,14 @@ public enum SelfUpdateSoak {
     /// Set once the stored "Also update Patched itself" has been checked against the rule before 0.5.3, when it only
     /// counted while automatic updates were on (see `AutomaticUpdateSettings.init`).
     var selfUpdatesIndependenceMigrated: Bool { get set }
+    /// "Make open apps update": how many times an open app's update may be put off before the final countdown.
+    /// 0 is off. An organisation's `OpenAppDeferrals` overrides it (see `AutomaticUpdateSettings`).
+    var openAppDeferrals: Int { get set }
+    /// The final countdown in minutes. An organisation's `OpenAppCountdownMinutes` overrides it.
+    var openAppCountdownMinutes: Int { get set }
+    /// Enforced updates for open apps: one record per pending update, keyed like `AvailableUpdate.key`, so a newer
+    /// version of the same app starts fresh.
+    var openAppRecords: [String: OpenAppDeferralRecord] { get set }
 }
 
 /// In memory only: fixtures, and any run under the test tripwire.
@@ -135,6 +143,9 @@ public enum SelfUpdateSoak {
     public var selfUpdateNotePending = false
     public var selfUpdateNoteDone = false
     public var selfUpdatesIndependenceMigrated = false
+    public var openAppDeferrals = 0
+    public var openAppCountdownMinutes = OpenAppEnforcement.defaultCountdownMinutes
+    public var openAppRecords: [String: OpenAppDeferralRecord] = [:]
     public init() {}
 }
 
@@ -152,6 +163,9 @@ public enum SelfUpdateSoak {
     private static let notePendingKey = "im.patched.selfUpdateNotePending"
     private static let noteDoneKey = "im.patched.selfUpdateNoteDone"
     private static let independenceKey = "im.patched.selfUpdatesIndependenceMigrated"
+    private static let openAppDeferralsKey = "im.patched.openAppDeferrals"
+    private static let openAppCountdownKey = "im.patched.openAppCountdownMinutes"
+    private static let openAppRecordsKey = "im.patched.openAppDeferralRecords"
     private let memory = MemoryAutomaticUpdateStore()
     private var useMemory: Bool { RealStateTripwire.isActive }
     public init() {}
@@ -229,6 +243,31 @@ public enum SelfUpdateSoak {
         get { useMemory ? memory.selfUpdatesIndependenceMigrated : UserDefaults.standard.bool(forKey: Self.independenceKey) }
         set { if useMemory { memory.selfUpdatesIndependenceMigrated = newValue } else { UserDefaults.standard.set(newValue, forKey: Self.independenceKey) } }
     }
+    public var openAppDeferrals: Int {
+        get { useMemory ? memory.openAppDeferrals : UserDefaults.standard.integer(forKey: Self.openAppDeferralsKey) }
+        set { if useMemory { memory.openAppDeferrals = newValue } else { UserDefaults.standard.set(newValue, forKey: Self.openAppDeferralsKey) } }
+    }
+    public var openAppCountdownMinutes: Int {
+        get {
+            if useMemory { return memory.openAppCountdownMinutes }
+            return (UserDefaults.standard.object(forKey: Self.openAppCountdownKey) as? Int) ?? OpenAppEnforcement.defaultCountdownMinutes
+        }
+        set { if useMemory { memory.openAppCountdownMinutes = newValue } else { UserDefaults.standard.set(newValue, forKey: Self.openAppCountdownKey) } }
+    }
+    /// Stored as JSON. A value that cannot be read is an empty set of records: every update starts fresh.
+    public var openAppRecords: [String: OpenAppDeferralRecord] {
+        get {
+            if useMemory { return memory.openAppRecords }
+            guard let data = UserDefaults.standard.data(forKey: Self.openAppRecordsKey),
+                  let records = try? JSONDecoder().decode([String: OpenAppDeferralRecord].self, from: data) else { return [:] }
+            return records
+        }
+        set {
+            if useMemory { memory.openAppRecords = newValue; return }
+            if newValue.isEmpty { UserDefaults.standard.removeObject(forKey: Self.openAppRecordsKey); return }
+            if let data = try? JSONEncoder().encode(newValue) { UserDefaults.standard.set(data, forKey: Self.openAppRecordsKey) }
+        }
+    }
 }
 
 /// The effective automatic-update setting: the user's own choice, overridden key by key by a managed value.
@@ -237,10 +276,16 @@ public enum SelfUpdateSoak {
     public static let enabledKey = "AutomaticUpdatesEnabled"
     public static let timeKey = "AutomaticUpdatesTime"
     public static let selfUpdatesKey = "AutomaticSelfUpdatesEnabled"
+    /// Enforced updates for open apps (integers): deferrals before the final countdown (0 to 10, 0 is off), and the
+    /// countdown in minutes (1 to 60).
+    public static let openAppDeferralsKey = "OpenAppDeferrals"
+    public static let openAppCountdownKey = "OpenAppCountdownMinutes"
     public static let lockedNote = String(localized: "Set by your organisation")
     public static let invalidNote = String(localized: "Your organisation set a value Patched could not use. An invalid on or off value keeps that setting off. An invalid time is ignored.")
+    /// Shown when an organisation's open app value was ignored. It fails safe: no app is ever quit.
+    public static let openAppInvalidNote = String(localized: "Your organisation set an open app value Patched could not use, so Patched never quits open apps to update them.")
     /// Under "Also update Patched itself", in Settings and first-run setup.
-    public static let selfUpdatesDetailText = String(localized: "At the same time each day, after any automatic app updates, Patched installs a new version of itself once this Mac has known about it for at least 24 hours, with the same checks as Update Patched. It then quits and reopens. This works whether or not app updates are automatic.")
+    public static let selfUpdatesDetailText = String(localized: "Patched installs its own new versions a day after they come out, then reopens.")
 
     @Published public private(set) var isEnabled = false
     @Published public private(set) var time = TimeOfDay.default
@@ -252,6 +297,15 @@ public enum SelfUpdateSoak {
     @Published public private(set) var selfUpdatesLocked = false
     /// The one-time offer on the Updates screen after a confirmed self-update (see `selfUpdateNoteEligible`).
     @Published public private(set) var showsSelfUpdateNote = false
+    /// "Make open apps update": deferrals allowed before the final countdown, from the user or an organisation.
+    /// 0 is off. It only takes effect while automatic updates are on (see `enforcesOpenApps`).
+    @Published public private(set) var openAppDeferrals = 0
+    /// The final countdown, in minutes.
+    @Published public private(set) var openAppCountdownMinutes = OpenAppEnforcement.defaultCountdownMinutes
+    @Published public private(set) var openAppDeferralsLocked = false
+    @Published public private(set) var openAppCountdownLocked = false
+    /// An organisation set an open app value Patched could not use: enforcement is off and locked, so nothing is quit.
+    @Published public private(set) var openAppValueIgnored = false
     /// The offer stays on screen for the rest of this session once it has been shown, until it is answered.
     private var noteShownThisSession = false
 
@@ -297,8 +351,64 @@ public enum SelfUpdateSoak {
         case .notManaged: selfUpdatesChoice = store.selfUpdatesEnabled; selfUpdatesLocked = false
         }
         managedValueIgnored = ignored
+        refreshOpenApps()
         let offer = noteShownThisSession || (store.selfUpdateNotePending && !store.selfUpdateNoteDone)
         showsSelfUpdateNote = offer && selfUpdateNoteEligible
+    }
+
+    /// Reads the enforced-updates values. Unlike the restrictive keys, an invalid value here fails safe by quitting
+    /// nothing: either key invalid turns enforcement off and locks both, whatever the other key says.
+    private func refreshOpenApps() {
+        let deferrals = managed.integer(Self.openAppDeferralsKey, in: OpenAppEnforcement.deferralRange)
+        let countdown = managed.integer(Self.openAppCountdownKey, in: OpenAppEnforcement.countdownRange)
+        if deferrals == .invalid || countdown == .invalid {
+            openAppDeferrals = 0; openAppDeferralsLocked = true
+            openAppCountdownMinutes = OpenAppEnforcement.defaultCountdownMinutes; openAppCountdownLocked = true
+            openAppValueIgnored = true
+            return
+        }
+        openAppValueIgnored = false
+        switch deferrals {
+        case .value(let value): openAppDeferrals = value; openAppDeferralsLocked = true
+        default:
+            let stored = store.openAppDeferrals
+            openAppDeferrals = OpenAppEnforcement.deferralRange.contains(stored) ? stored : 0; openAppDeferralsLocked = false
+        }
+        switch countdown {
+        case .value(let value): openAppCountdownMinutes = value; openAppCountdownLocked = true
+        default:
+            let stored = store.openAppCountdownMinutes
+            openAppCountdownMinutes = OpenAppEnforcement.countdownRange.contains(stored) ? stored : OpenAppEnforcement.defaultCountdownMinutes
+            openAppCountdownLocked = false
+        }
+    }
+
+    /// Enforced updates in effect: automatic app updates on and at least one deferral set, with no invalid managed
+    /// value. Off, Patched skips open apps exactly as it always has.
+    public var enforcesOpenApps: Bool { isEnabled && openAppDeferrals > 0 && !openAppValueIgnored }
+    /// The user may change "Make open apps update" only while automatic updates are on and no organisation manages it.
+    public var canChangeOpenAppDeferrals: Bool { isEnabled && !openAppDeferralsLocked }
+    /// The countdown can be changed while enforcement could apply and no organisation manages it.
+    public var canChangeOpenAppCountdown: Bool { isEnabled && openAppDeferrals > 0 && !openAppCountdownLocked && !openAppValueIgnored }
+
+    /// A user change to "Make open apps update". Ignored while managed, while automatic updates are off, or out of range.
+    public func setOpenAppDeferrals(_ value: Int) {
+        refresh()
+        guard canChangeOpenAppDeferrals, OpenAppEnforcement.deferralRange.contains(value) else { return }
+        store.openAppDeferrals = value; refresh()
+    }
+
+    /// A user change to the countdown. Ignored while managed, while enforcement is off, or out of range.
+    public func setOpenAppCountdownMinutes(_ value: Int) {
+        refresh()
+        guard canChangeOpenAppCountdown, OpenAppEnforcement.countdownRange.contains(value) else { return }
+        store.openAppCountdownMinutes = value; refresh()
+    }
+
+    /// The per-update deferral records, kept with the other automatic-update state.
+    var openAppRecords: [String: OpenAppDeferralRecord] {
+        get { store.openAppRecords }
+        set { store.openAppRecords = newValue }
     }
 
     /// "Also update Patched itself" in effect: chosen (by the user or an organisation), whether or not automatic app
@@ -366,7 +476,7 @@ public enum SelfUpdateSoak {
         isEnabled ? String(localized: "Patched can update itself next time, along with your automatic updates.")
                   : String(localized: "Patched can update itself at \(time.string) each day. Your apps still update only when you choose.")
     }
-    public var selfUpdateNoteAcceptTitle: String { String(localized: "Turn on") }
+    public var selfUpdateNoteAcceptTitle: String { String(localized: "Turn On") }
 
     /// Turn on: "Also update Patched itself" only, through the same setter as Settings, so a managed value still
     /// wins. Automatic app updates are left as they are. Either answer ends the offer for good.

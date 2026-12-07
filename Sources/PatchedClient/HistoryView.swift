@@ -194,7 +194,7 @@ public struct HistoryView: View {
             Divider()
             if visible.isEmpty { emptyState } else { list }
         }
-        .padding(20)
+        .padding(MarginScrollView<EmptyView>.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .onAppear { history.reload() }
         .onReceive(updates.$lastRun) { _ in history.reload() }
@@ -297,7 +297,7 @@ public struct HistoryView: View {
 
     private var list: some View {
         ScrollViewReader { proxy in
-            ScrollView {
+            MarginScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     ForEach(HistoryModel.days(visible)) { day in
                         Text(verbatim: HistoryModel.dayTitle(day.start)).font(.headline)

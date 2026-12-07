@@ -24,9 +24,19 @@ public protocol AppUpdateInstalling: Sendable {
     /// Cancelling the calling task stops the update before the commit point and leaves nothing behind.
     func update(_ outcome: AppCheckOutcome, quitIfRunning: Bool, admin: AdminInteraction?,
                 progress: UpdateProgressHandler?) async throws -> AppUpdateReport
+    /// How many apps have a backup and how much space the backups folder uses. Walks the folder: call it off the main actor.
+    func backupUsage() -> (apps: Int, bytes: Int64)
+    /// Deletes backups made before `cutoff` (all of them for nil), under the installer's safety rules.
+    func deleteBackups(olderThan cutoff: Date?) -> BackupCleanupResult
+    /// The folder the backups live in, for Show in Finder. nil when the state folders are unavailable.
+    var backupsFolder: String? { get }
 }
 
 extension AppUpdateInstalling {
+    /// Installers without backups report none and delete nothing.
+    public func backupUsage() -> (apps: Int, bytes: Int64) { (0, 0) }
+    public func deleteBackups(olderThan cutoff: Date?) -> BackupCleanupResult { BackupCleanupResult() }
+    public var backupsFolder: String? { nil }
     /// Installers that report no progress just install.
     public func update(_ outcome: AppCheckOutcome, quitIfRunning: Bool, admin: AdminInteraction?,
                        progress: UpdateProgressHandler?) async throws -> AppUpdateReport {
@@ -60,6 +70,24 @@ public struct AppUpdateReport: Sendable, Equatable {
         self.init(status: report.status.rawValue, fromVersion: report.fromVersion, toVersion: report.toVersion,
                   backupFolder: report.backupFolder, leftovers: report.leftovers, note: report.note)
     }
+}
+
+/// What the backups folder holds.
+public struct BackupUsage: Sendable, Equatable {
+    public let apps: Int
+    public let bytes: Int64
+    public init(apps: Int, bytes: Int64) { self.apps = apps; self.bytes = bytes }
+    /// The size in the same units Finder uses, shared by the Space used row and the delete confirmation.
+    public var sizeText: String { ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file) }
+    /// The value for the "Space used" row: "2.1 GB (3 apps)", "120 MB" when only Patched's own backup exists
+    /// (no app count to show), or "None". The label lives in the view, so the value reads as a form row.
+    public var valueText: String {
+        if apps == 0 && bytes == 0 { return String(localized: "None") }
+        if apps == 0 { return sizeText }
+        let size = sizeText
+        return apps == 1 ? String(localized: "\(size) (1 app)") : String(localized: "\(size) (\(apps) apps)")
+    }
+    public var isEmpty: Bool { apps == 0 && bytes == 0 }
 }
 
 public struct AppRecoveryResult: Sendable, Equatable {
@@ -102,6 +130,7 @@ extension UpdateInstaller: AppUpdateInstalling {
         }, unreadable: result.unreadable)
     }
     public func allBackups() -> [BackupRecord] { backups(bundleID: nil) }
+    public var backupsFolder: String? { locations.backups }
     public func unfinishedTransactionCount() -> Int { JournalStore(directory: locations.transactions).unfinished().count }
 }
 
@@ -123,6 +152,9 @@ public typealias AppUpdateCatalogueProbe = @Sendable () -> String?
 /// Adds (`ignored` true) or removes the catalogue's ignore entry for a bundle ID. Throws a `CatalogueError` with a
 /// message for the user when the catalogue cannot be changed safely.
 public typealias AppUpdateCatalogueEdit = @Sendable (_ bundleID: String, _ ignored: Bool) throws -> Void
+/// Rescans one app on disk and returns the checker's reasoning for it (`patched check --explain`); nil when the app
+/// is no longer there. Used only by a click on Report Missing App.
+public typealias AppUpdateExplain = @Sendable (String) async throws -> [String]?
 
 extension InstalledApp {
     /// The one mapping from an inventory observation, shared by the app and the command line.
@@ -202,6 +234,17 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     public internal(set) var progress: UpdateProgress?
     /// Cancel was pressed; the update is stopping.
     public internal(set) var cancelRequested = false
+    /// Set while an update that will quit this open app is still downloading or verifying: the app stays open until
+    /// the new version is ready to install, so the row says so rather than look as if the quit was ignored.
+    public internal(set) var quitsWhenReady = false
+    /// The note shown under the progress while `quitsWhenReady` holds.
+    public var quitNote: String? {
+        guard quitsWhenReady, !cancelRequested, let progress else { return nil }
+        switch progress {
+        case .downloading, .verifying: return String(localized: "\(name) stays open until the update is ready, then quits and reopens.")
+        case .installing: return nil
+        }
+    }
     public static let offlineRecheckNote = String(localized: "Couldn't re-check (offline)")
     public static let rollbackUnsupportedCaption = String(localized: "Roll back isn't supported for installer packages.")
     public internal(set) var privilege: Privilege = .standard
@@ -243,6 +286,10 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     }
 
     public var hasUpdate: Bool { status == .updateAvailable }
+    /// The update on offer is a major upgrade (it may need a new or paid licence). It is shown and can be installed
+    /// with a click on this row after a confirmation, but never by Update All or an automatic run.
+    public var majorUpgrade: MajorUpgrade? { status == .updateAvailable ? outcome?.majorUpgrade : nil }
+    public var isMajorUpgrade: Bool { majorUpgrade != nil }
     /// An App Store update: shown with Open in App Store, never installed by Patched.
     public var isAppStoreUpdate: Bool { status == .appStoreUpdate }
     /// An App Store app whose status Patched could not confirm (the public lookup lacks it or lists another version).
@@ -254,7 +301,7 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     /// update is not a row: it goes through the self-update path, see `installSelfUpdateAutomatically`.)
     var isAutomaticallyInstallable: Bool {
         status == .updateAvailable && privilege == .standard && !needsManualAdmin && !isPatchedItself && !isIgnored
-            && !isAppStoreUpdate && !isHiddenBackgroundHelper && outcome?.installable == true
+            && !isAppStoreUpdate && !isHiddenBackgroundHelper && outcome?.installable == true && !isMajorUpgrade
     }
     /// Patched's own row: it is never hidden from the lists.
     var isPatchedItself: Bool { bundleID == NoSourceReason.patchedBundleID || outcome?.noSourceReason == .thisApp }
@@ -267,6 +314,8 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     /// The row's Update button.
     public var updateActionTitle: String {
         switch privilege {
+        // The ellipsis: a confirmation follows.
+        case .standard where isMajorUpgrade: return String(localized: "Upgrade…")
         case .standard: return String(localized: "Update")
         case .admin: return String(localized: "Update (admin)")
         case .installer: return String(localized: "Update (installer)")
@@ -292,10 +341,20 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
             }
         }
         if needsManualAdmin || privilege == .admin || privilege == .vendorPackage { return String(localized: "Needs admin") }
+        if isMajorUpgrade { return String(localized: "Upgrade") }
         return nil
     }
     public var openAppActionTitle: String { String(localized: "Open \(name)") }
     public static let needsAdminCaption = String(localized: "Needs admin rights. Open the app and use its own updater.")
+    /// The status line of a major upgrade. Update All and automatic updates leave these alone.
+    public static func upgradeText(_ upgrade: MajorUpgrade) -> String {
+        switch upgrade {
+        case .developerMarked, .newMajorVersion:
+            return String(localized: "Upgrade available: a new major version, which may need a new licence. Update All leaves it for you.")
+        case .informational:
+            return String(localized: "Upgrade available. The developer asks you to read about this release before installing it. Update All leaves it for you.")
+        }
+    }
     /// The secondary line on a row that updates through the developer's installer package.
     public static let vendorPackageCaption = String(localized: "Opens Apple's Installer, which asks for your password.")
     /// The one-time fix for a needs-admin row with no developer package route.
@@ -314,6 +373,7 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
         case .pending: return String(localized: "Checking…")
         case .upToDate: return String(localized: "Up to date")
         case .updateAvailable:
+            if let upgrade = majorUpgrade, privilege == .standard, !needsManualAdmin { return Self.upgradeText(upgrade) }
             switch privilege {
             case .standard: return String(localized: "Update available")
             case .admin: return String(localized: "Update available. Needs admin rights: macOS asks for your password for this update.")
@@ -341,6 +401,7 @@ extension NoSourceReason {
         case .noPublicFeed: return String(localized: "No public update feed")
         case .appStoreNotListed: return String(localized: "Updates through the App Store")
         case .ignored: return String(localized: "Hidden")
+        case .updatedElsewhere: return String(localized: "Updated with another app or its developer's tool")
         case .thisApp: return String(localized: "This app")
         }
     }
@@ -359,10 +420,7 @@ public struct SelfUpdate: Equatable, Sendable {
     }
     /// This version's notes on the website. GitHub's release body is untrusted and never read, so the link is
     /// built from a fixed base and the version alone; a version that is not dotted digits gives no link.
-    public var releaseNotesURL: URL? {
-        guard version.range(of: #"^[0-9]+(\.[0-9]+)*\z"#, options: .regularExpression) != nil else { return nil }
-        return URL(string: "https://patched.im/releases#v" + version.replacingOccurrences(of: ".", with: "-"))
-    }
+    public var releaseNotesURL: URL? { PatchedReleaseNotes.url(for: version) }
     public var text: String { String(localized: "Patched \(version) is available") }
     /// Identity for "have I told the user about this" (one notification per new version).
     @_spi(Testing) public var key: String { "im.patched.self-update\u{1F}" + version }
@@ -425,10 +483,34 @@ public struct AppUpdateQuitConfirmation: Equatable, Sendable {
     /// The controller state this confirmation was raised in; any later check, action or row change voids it.
     let epoch: Int
     let installedVersion: String?
+    /// The update being confirmed is a major upgrade the user already said yes to.
+    let allowUpgrade: Bool
 
-    init(path: String, action: Action, paths: [String] = [], message: String, epoch: Int, installedVersion: String?) {
+    init(path: String, action: Action, paths: [String] = [], message: String, epoch: Int, installedVersion: String?,
+         allowUpgrade: Bool = false) {
         self.path = path; self.action = action; self.paths = paths; self.message = message
-        self.epoch = epoch; self.installedVersion = installedVersion
+        self.epoch = epoch; self.installedVersion = installedVersion; self.allowUpgrade = allowUpgrade
+    }
+}
+
+/// "Upgrade <app>?": asked before a major upgrade is installed from its row.
+public struct AppUpgradeConfirmation: Equatable, Sendable {
+    public let path: String
+    public let name: String
+    public let upgrade: MajorUpgrade
+    public let from: String
+    public let to: String
+    /// The controller state this confirmation was raised in; any later check, action or row change voids it.
+    let epoch: Int
+
+    public var title: String { String(localized: "Upgrade \(name) to \(to)?") }
+    public var message: String {
+        switch upgrade {
+        case .informational:
+            return String(localized: "The developer marks \(to) as a release to read about before installing. Patched won't install it as part of Update All or automatic updates.")
+        case .developerMarked, .newMajorVersion:
+            return String(localized: "This is a new major version (\(from) to \(to)). It may need a new or paid licence, so check with the developer first. Patched won't install it as part of Update All or automatic updates.")
+        }
     }
 }
 
@@ -453,22 +535,41 @@ public struct UpdateAllSummary: Equatable, Sendable {
     public let changed: Int
     /// The paths skipped because the app was open, in run order. Not part of `text`. Empty when Stop was chosen.
     public let openPaths: [String]
+    /// Enforced updates for open apps (all 0 when they are off). Of `skippedOpen`, the apps Patched will ask to quit.
+    public let waitingToQuit: Int
+    /// Not Now answers, each using one deferral.
+    public let deferred: Int
+    /// Of `updated`, the apps quit and updated with no deferrals left.
+    public let quitAfterFinalDeferral: Int
+    /// Apps asked to quit that stayed open; they were left running. Not counted in `failed`.
+    public let couldNotQuit: Int
     public init(updated: Int, failed: Int, skippedOpen: Int, needsAdmin: Int, stopped: Int = 0, changed: Int = 0,
-                appStore: Int = 0, appStoreFailed: Int = 0, openPaths: [String] = []) {
+                appStore: Int = 0, appStoreFailed: Int = 0, openPaths: [String] = [], waitingToQuit: Int = 0,
+                deferred: Int = 0, quitAfterFinalDeferral: Int = 0, couldNotQuit: Int = 0) {
         self.openPaths = openPaths
         self.updated = updated; self.failed = failed; self.skippedOpen = skippedOpen
         self.needsAdmin = needsAdmin; self.stopped = stopped; self.changed = changed; self.appStore = appStore
         self.appStoreFailed = appStoreFailed
+        self.waitingToQuit = waitingToQuit; self.deferred = deferred
+        self.quitAfterFinalDeferral = quitAfterFinalDeferral; self.couldNotQuit = couldNotQuit
     }
     private static func apps(_ n: Int) -> String { n == 1 ? String(localized: "1 app") : String(localized: "\(n) apps") }
     /// "Updated 3 apps; 1 skipped because it is open; 1 needs admin"
     public var text: String {
         let onlyAppStore = appStore + appStoreFailed > 0 && updated == 0 && failed == 0 && skippedOpen == 0 && needsAdmin == 0
-            && stopped == 0 && changed == 0
+            && stopped == 0 && changed == 0 && couldNotQuit == 0
         var parts = onlyAppStore ? [] : [String(localized: "Updated \(Self.apps(updated))")]
         if failed > 0 { parts.append(String(localized: "\(failed) failed")) }
-        if skippedOpen > 0 { parts.append(skippedOpen == 1 ? String(localized: "\(skippedOpen) skipped because it is open")
-                                       : String(localized: "\(skippedOpen) skipped because they are open")) }
+        if quitAfterFinalDeferral > 0 { parts.append(String(localized: "\(quitAfterFinalDeferral) quit after the final deferral")) }
+        // Apps Patched will ask to quit are named as such; the rest of the open apps as before.
+        let plainOpen = skippedOpen - waitingToQuit
+        if plainOpen > 0 { parts.append(plainOpen == 1 ? String(localized: "\(plainOpen) skipped because it is open")
+                                       : String(localized: "\(plainOpen) skipped because they are open")) }
+        if waitingToQuit > 0 { parts.append(waitingToQuit == 1 ? String(localized: "1 open, Patched will ask you to quit it")
+                                            : String(localized: "\(waitingToQuit) open, Patched will ask you to quit them")) }
+        if deferred > 0 { parts.append(String(localized: "\(deferred) deferred")) }
+        if couldNotQuit > 0 { parts.append(couldNotQuit == 1 ? String(localized: "1 couldn't quit and is waiting for you")
+                                           : String(localized: "\(couldNotQuit) couldn't quit and are waiting for you")) }
         if needsAdmin > 0 { parts.append(needsAdmin == 1 ? String(localized: "\(needsAdmin) needs admin") : String(localized: "\(needsAdmin) need admin")) }
         if changed > 0 { parts.append(String(localized: "\(changed) changed since the notification, not installed")) }
         if stopped > 0 { parts.append(String(localized: "\(stopped) not attempted after Stop")) }
@@ -540,6 +641,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     @Published public private(set) var updateAllQueued = false
     private var queuedUpdateAll: QueuedUpdateAll?
     @Published public private(set) var pendingQuit: AppUpdateQuitConfirmation?
+    /// A click on a major upgrade's Upgrade… waits here for the user to confirm it.
+    @Published public private(set) var pendingUpgrade: AppUpgradeConfirmation?
     /// Apple's Installer is open; the view shows "Finish the installation in Apple's Installer, then press Done".
     @Published public private(set) var installerWait: AppUpdateInstallerWait?
     /// Experimental privileged replacement of root-owned apps (PATCHED_ENABLE_ADMIN_UPDATES=1). Off: as before.
@@ -592,6 +695,14 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     @Published public private(set) var macOSLookupPending = false
     /// Called when the macOS lookup of the current check has been applied. Used by the background scheduler.
     var onMacOSLookupFinished: (() -> Void)?
+    /// The "Keep backups" choice. nil (fixtures, `inert()`): the default, which never deletes a backup on its own.
+    public var backupRetention: BackupRetentionSettings?
+    /// What the backups folder holds, as last read by `refreshBackupUsage()`. nil until first read.
+    @Published public private(set) var backupUsage: BackupUsage?
+    /// Why the last Delete Backups left something behind. nil after a clean delete.
+    @Published public private(set) var backupCleanupNote: String?
+    /// The clock the retention cutoff is measured from. Tests replace it.
+    @_spi(Testing) public var retentionNow: () -> Date = { Date() }
     /// Where update runs are recorded. nil (fixtures, `inert()`): nothing is recorded.
     public var history: (any HistoryStoring)?
     /// The newest recorded run, kept in memory so the menu never reads a file. Set by `recordRun` and `reloadHistory`.
@@ -647,6 +758,9 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// Opens the App Store (Open in App Store, Update All). Only an explicit click reaches it; the scheduler never
     /// does. Nothing opens unless a production opener is set (`live()` sets one; fixtures keep the inert default).
     @_spi(Testing) public var urlOpener: any ExternalURLOpening = InertURLOpener()
+    /// Whether this app (bundle ID, path) is running right now. Read only when a confirmed quit-and-update starts, to
+    /// explain why the app is still open while the update downloads. `live()` asks the workspace.
+    @_spi(Testing) public var appIsRunning: @MainActor (String, String) -> Bool = { _, _ in false }
     /// Called once after every check ends, however it was started. Used by the background scheduler.
     var onCheckFinished: ((AppCheckRunOutcome) -> Void)?
     /// Called once a successful check is completely over: installer state refreshed and any queued Update All
@@ -682,11 +796,16 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                             installerLocations: InstallerLocations? = nil,
                             runningVersion: String? = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
                             adminUpdates: Bool = AdminUpdateFlag.isEnabled(),
-                            packageUpdates: Bool = AdminUpdateFlag.isPackageEnabled()) -> AppUpdatesController {
+                            packageUpdates: Bool = AdminUpdateFlag.isPackageEnabled(),
+                            curated: (any CuratedCatalogueProviding)? = nil) -> AppUpdatesController {
         // Nothing real is resolved here: the state folders are chosen on first use (a check, update,
         // rollback, recovery or state refresh), so constructing or rendering the app touches no updater state.
         let state = LazyState(explicit: installerLocations)
         let index: any CaskIndexProviding = caskIndex ?? LazyCaskIndex(fetcher: fetcher)
+        // Patched's signed per-app catalogue. Under the real-state tripwire only the compiled-in baseline is used, so
+        // no check makes a request or touches a cache it was not given.
+        let curatedCatalogue: any CuratedCatalogueProviding = curated
+            ?? (RealStateTripwire.isActive ? BaselineCatalogueProvider() : CuratedCatalogueProvider(fetcher: fetcher))
         let installer = LazyInstaller(state, admin: adminUpdates || packageUpdates
                                       ? AdminUpdatePath.system(replacement: adminUpdates, packages: packageUpdates) : nil)
         // Read the catalogue from the state folder actually in use (as the CLI does), so the app and
@@ -698,7 +817,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         }
         @Sendable func checker() throws -> UpdateChecker {
             do {
-                return UpdateChecker(fetcher: fetcher, caskIndex: index, catalogue: try UserCatalogue.load(from: catalogueURL()))
+                return UpdateChecker(fetcher: fetcher, caskIndex: index, catalogue: try UserCatalogue.load(from: catalogueURL()),
+                                     curated: curatedCatalogue)
             } catch { throw AppUpdateCatalogueFailure(reason: "\(error)") }
         }
         let scan = inventoryScan(applicationsRoot: applicationsRoot)
@@ -718,6 +838,20 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         controller.setupProbe = { state.problem }
         controller.installerState = state
         controller.urlOpener = WorkspaceURLOpener()
+        controller.explainApp = { path in
+            let live = try checker()
+            guard let scanned = await rescan(path) else { return nil }
+            return await live.explain(scanned.app).1
+        }
+        controller.copyToClipboard = { text in
+            if RealStateTripwire.isActive { return false }
+            NSPasteboard.general.clearContents()
+            return NSPasteboard.general.setString(text, forType: .string)
+        }
+        controller.reportPatchedVersion = runningVersion
+        controller.appIsRunning = { bundleID, path in
+            !RealStateTripwire.isActive && !WorkspaceRunningApps().runningInstances(bundleID: bundleID, path: path).isEmpty
+        }
         controller.macOSHiding = DefaultsMacOSUpdateHiding()
         // Patched's own release lookup: never under the test tripwire, and only for an installed build that
         // knows its version.
@@ -765,7 +899,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// What Update All installs: never anything that needs admin rights or Apple's Installer.
     public var updatableRows: [AppUpdateRow] {
         let ignored = ignoredBundleIDs
-        return rows.filter { canUpdate($0) && $0.privilege == .standard && !$0.needsManualAdmin && !($0.bundleID.map(ignored.contains) ?? false) }
+        return rows.filter { canUpdate($0) && $0.privilege == .standard && !$0.needsManualAdmin && !$0.isMajorUpgrade
+            && !($0.bundleID.map(ignored.contains) ?? false) }
     }
     /// Bundle IDs the catalogue ignores: another copy of the same app is never updated or opened in the App Store either.
     private var ignoredBundleIDs: Set<String> { Set(rows.filter(\.isIgnored).compactMap(\.bundleID)) }
@@ -804,6 +939,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         if catalogueError != nil { return String(localized: "catalogue.json can't be read, so installing was paused") }
         if !unreadableJournals.isEmpty { return String(localized: "an unfinished update record can't be read, so installing was paused") }
         if pendingQuit != nil || deferredQuit != nil { return String(localized: "a question about an open app was waiting for an answer") }
+        if pendingUpgrade != nil { return String(localized: "a question about a major upgrade was waiting for an answer") }
         return nil
     }
     /// The same identity as `AvailableUpdate.key`, for an outcome freshly rechecked.
@@ -813,11 +949,12 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                                build: offer.buildVersion ?? "").key
     }
     /// How many rows Update All would install right now: installable, standard-privilege updates. Unlike the
-    /// badge it leaves out admin, installer-package and low-confidence rows. Keeps the previous result's
+    /// badge it leaves out admin, installer-package, low-confidence and major-upgrade rows. Keeps the previous result's
     /// count while a check runs.
     public var updateAllCount: Int {
         (phase == .checking && hasChecked ? rowsBeforeCheck : rows).filter {
             $0.status == .updateAvailable && $0.privilege == .standard && !$0.needsManualAdmin && $0.outcome?.installable == true
+                && !$0.isMajorUpgrade
         }.count
     }
     /// Apps with an update waiting, App Store ones included: the menu-bar badge. While a check runs this keeps showing
@@ -854,7 +991,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     public func check() {
         guard canCheck else { return }
         phase = .checking
-        generation += 1; epoch += 1; pendingQuit = nil
+        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil
         let mine = generation
         rowsBeforeCheck = rows
         let scanApps = scanApps, checkApps = checkApps
@@ -908,6 +1045,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             self.summary = Self.checkSummary(self.rows)
             self.onCheckFinished?(.succeeded)
             await self.refreshInstallerState()
+            await self.applyBackupRetention()
             // Only a successful check may release a queued Update All, and only after the install-blocking
             // state (catalogue, journals) has been refreshed.
             self.releaseQueuedUpdateAll()
@@ -944,7 +1082,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         checkTask?.cancel(); checkTask = nil
         stopSelfLookup()
         stopMacOSLookup()
-        generation += 1; epoch += 1; pendingQuit = nil
+        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil
         rows = rowsBeforeCheck
         phase = .idle
         summary = hasChecked ? Self.checkSummary(rows) : String(localized: "Check cancelled.")
@@ -1141,7 +1279,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         // A clicked update is recorded like any single-app run; the scheduled run's is the scheduled one.
         let trigger: HistoryRun.Trigger = automatic ? .scheduled : .singleApp
         isWorking = true
-        epoch += 1; pendingQuit = nil
+        epoch += 1; pendingQuit = nil; pendingUpgrade = nil
         selfInstallStarts += 1
         selfInstall = .working(version: version, step: .downloading)
         let release = PatchedRelease(version: version, pageURL: own.url, assets: assets)
@@ -1214,10 +1352,38 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// and only for a row that shows String(localized: "Update (admin)") or String(localized: "Update (installer)").
     public func update(id: String) {
         guard let row = row(id: id), canUpdate(row) else { return }
+        // A major upgrade is installed only once the user has said yes to it.
+        if let upgrade = row.majorUpgrade {
+            pendingUpgrade = AppUpgradeConfirmation(path: id, name: row.name, upgrade: upgrade, from: row.installedVersion,
+                                                    to: row.latestVersion ?? "?", epoch: epoch)
+            return
+        }
+        startSingleUpdate(row, allowUpgrade: false)
+    }
+
+    /// The user confirmed a major upgrade: install it, as long as nothing changed since the question was asked.
+    public func confirmUpgrade() {
+        guard let pending = pendingUpgrade else { return }
+        pendingUpgrade = nil
+        guard pending.epoch == epoch, let row = row(id: pending.path), canUpdate(row), row.majorUpgrade == pending.upgrade,
+              row.installedVersion == pending.from else { return }
+        startSingleUpdate(row, allowUpgrade: true)
+    }
+    public func cancelUpgrade() { pendingUpgrade = nil }
+
+    private func startSingleUpdate(_ row: AppUpdateRow, allowUpgrade: Bool) {
+        let id = row.id
         let admin = mayUseAdmin(row)
         let start = beginRun()
         launch {
-            let step = await self.performUpdate(path: id, quit: false, interactive: true, admin: admin, cancellable: true)
+            let step = await self.performUpdate(path: id, quit: false, interactive: true, admin: admin, cancellable: true,
+                                                allowUpgrade: allowUpgrade)
+            // The app was open and the user is being asked whether to quit it: nothing has happened yet, so nothing is
+            // recorded. The confirmed run records itself; Cancel leaves no entry, as the user chose not to update.
+            if step == .skippedRunning, self.deferredQuit?.action == .update, self.deferredQuit?.path == id {
+                _ = self.stepInfo.removeValue(forKey: id)
+                return
+            }
             self.recordRun(start, trigger: .singleApp, items: [self.historyItem(path: id, before: row, step)])
         }
     }
@@ -1266,9 +1432,12 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     }
 
     @discardableResult
-    func updateAll(only keys: Set<String>?, askInWindow: Bool = false, automatic: Bool = false,
+    func updateAll(only keys: Set<String>?, askInWindow: Bool = false, automatic: Bool = false, enforceOpen: Bool = false,
                    onFinished: (@MainActor (UpdateAllSummary) -> Void)? = nil,
                    afterRun: (@MainActor () -> Void)? = nil) -> Bool {
+        // Enforced updates for open apps only ever change the automatic run, and only how an open app is recorded:
+        // it is still skipped here, never quit. The question comes afterwards (`EnforcedUpdates`).
+        let enforceOpen = enforceOpen && automatic
         updateAllInvocations += 1
         var candidates = updatableRows
         // The automatic run is narrower than Update All: plain installs only. It never opens the App Store, and
@@ -1319,7 +1488,13 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                 // Never with admin rights: rows that need them are not in `updatableRows`, and one that turns
                 // out to need them is skipped (and marked String(localized: "Update (admin)") when admin updates are on).
                 let step = await self.performUpdate(path: path, quit: false, interactive: false, admin: false, onlyKeys: keys)
-                items.append(self.historyItem(path: path, before: before, step))
+                var item = self.historyItem(path: path, before: before, step)
+                if enforceOpen, step == .skippedRunning {
+                    item = HistoryItem(name: item.name, bundleID: item.bundleID, oldVersion: item.oldVersion, newVersion: nil,
+                                       result: .skippedOpen, reason: Self.waitingToQuitText(item.name), detail: item.detail,
+                                       enforcement: .waiting)
+                }
+                items.append(item)
                 switch step {
                 case .updated: updated += 1
                 case .failed: failed += 1
@@ -1359,10 +1534,20 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             }
             onFinished?(UpdateAllSummary(updated: updated, failed: failed, skippedOpen: open,
                                          needsAdmin: adminPaths.union(known).count, stopped: stopped, changed: changed,
-                                         appStore: store, appStoreFailed: storeFailed, openPaths: openPaths))
+                                         appStore: store, appStoreFailed: storeFailed, openPaths: openPaths,
+                                         waitingToQuit: enforceOpen && !openPaths.isEmpty ? open : 0))
         }, then: unlessStopped)
         return true
     }
+
+    /// The history line for an open app the automatic run will ask about (enforced updates on).
+    nonisolated static func waitingToQuitText(_ name: String) -> String {
+        String(localized: "\(name) is open. Patched will ask you to quit it so it can update.")
+    }
+    /// The history line for an app quit and updated with no deferrals left.
+    nonisolated static let quitAfterFinalDeferralText = String(localized: "Quit after the final deferral")
+    /// The history line for an app that was asked to quit and stayed open.
+    nonisolated static let couldNotQuitText = String(localized: "Couldn't quit, app is waiting for you")
 
     /// "Claude is open. Quit it, update and reopen it?" / "Claude and Slack are open. Quit them, ..."
     @_spi(Testing) public static func openAppsQuestion(names: [String]) -> String {
@@ -1380,39 +1565,90 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         Self.openAppsQuestion(names: paths.map { row(id: $0)?.name ?? ($0 as NSString).lastPathComponent })
     }
 
-    /// Quits, updates and reopens these apps one at a time, as confirmed by the user (never the scheduler).
-    /// Only apps whose row can still be updated are kept. Honours Stop. Returns false when nothing was started.
+    /// Quits, updates and reopens these apps one at a time, as confirmed by the user. The scheduler reaches it only
+    /// through enforced updates for open apps (`EnforcedUpdates`), with `enforced` set: after the user's Update Now,
+    /// or at the end of the final countdown the user saw. Only apps whose row can still be updated are kept. Honours
+    /// Stop. Returns false when nothing was started. Quitting is always the polite quit of `RunningAppControlling.quit`:
+    /// an app that stays open (often to ask about unsaved work) is left running.
     @discardableResult
     public func quitAndUpdate(paths requested: [String], onFinished: (@MainActor (UpdateAllSummary) -> Void)? = nil) -> Bool {
+        quitAndUpdate(paths: requested, enforced: nil, onFinished: onFinished)
+    }
+
+    /// The offers an enforced quit may install: exactly the updates (`AvailableUpdate.key`) the user was asked about,
+    /// and which of their apps had no deferrals left.
+    struct EnforcedQuit: Equatable {
+        let keys: Set<String>
+        let finalPaths: Set<String>
+    }
+
+    @discardableResult
+    func quitAndUpdate(paths requested: [String], enforced: EnforcedQuit?,
+                       onFinished: (@MainActor (UpdateAllSummary) -> Void)? = nil) -> Bool {
         guard !isWorking, phase == .idle, !installBlocked else { return false }
-        let paths = requested.filter { path in row(id: path).map(canUpdate) ?? false }
+        let paths = requested.filter { path in
+            guard let row = row(id: path), canUpdate(row) else { return false }
+            // Enforced: the automatic run's scope only, and only the very offer the user was asked about.
+            guard let enforced else { return true }
+            return row.isAutomaticallyInstallable && enforced.keys.contains(updateKey(of: row))
+        }
         guard !paths.isEmpty else { return false }
         stopRequested = false
         updateAllProgress = UpdateAllProgress(done: 0, total: paths.count, stopping: false)
         let start = beginRun()
         launch {
-            var updated = 0, failed = 0, stopped = 0, needsAdmin = 0
+            var updated = 0, failed = 0, stopped = 0, needsAdmin = 0, finalQuit = 0, couldNotQuit = 0
             var items: [HistoryItem] = []
-            defer {
-                self.recordRun(start, trigger: paths.count == 1 ? .singleApp : .updateAll, items: items,
+            var recorded = false
+            let record = {
+                recorded = true
+                self.recordRun(start, trigger: enforced != nil ? .scheduled : (paths.count == 1 ? .singleApp : .updateAll), items: items,
                                note: stopped > 0 ? String(localized: "\(stopped) not attempted after Stop") : nil)
             }
+            defer { if !recorded { record() } }
             for (index, path) in paths.enumerated() {
                 if self.stopRequested { stopped = paths.count - index; break }
                 let before = self.row(id: path)
-                let step = await self.performUpdate(path: path, quit: true, interactive: false, admin: false, cancellable: true)
-                items.append(self.historyItem(path: path, before: before, step))
+                let step = await self.performUpdate(path: path, quit: true, interactive: false, admin: false,
+                                                    onlyKeys: enforced?.keys, cancellable: true)
+                var item = self.historyItem(path: path, before: before, step)
+                var stayedOpen = false
+                if let enforced {
+                    if step == .updated, enforced.finalPaths.contains(path) {
+                        finalQuit += 1
+                        item = HistoryItem(name: item.name, bundleID: item.bundleID, oldVersion: item.oldVersion, newVersion: item.newVersion,
+                                           result: .updated, reason: Self.quitAfterFinalDeferralText, detail: item.detail,
+                                           enforcement: .quitAfterFinalDeferral)
+                    } else if step == .failed, item.detail == InstallRefusal.appWouldNotQuit("").code {
+                        // Asked politely and still open: left running, never forced. It is tried again at the next run.
+                        stayedOpen = true; couldNotQuit += 1
+                        item = HistoryItem(name: item.name, bundleID: item.bundleID, oldVersion: item.oldVersion, newVersion: nil,
+                                           result: .skippedOpen, reason: Self.couldNotQuitText, detail: item.detail,
+                                           enforcement: .couldNotQuit)
+                    } else if step == .failed, item.detail == InstallRefusal.heldByOtherApp("").code {
+                        // Another app holds a helper of this one open, so nothing was quit. Skipped, not failed; it is
+                        // asked about again at a later run once the holder is gone. The reason is the plain refusal text.
+                        stayedOpen = true; couldNotQuit += 1
+                        item = HistoryItem(name: item.name, bundleID: item.bundleID, oldVersion: item.oldVersion, newVersion: nil,
+                                           result: .skippedOpen, reason: item.reason ?? Self.couldNotQuitText, detail: item.detail,
+                                           enforcement: .couldNotQuit)
+                    }
+                }
+                items.append(item)
                 switch step {
                 case .updated: updated += 1
                 case .needsAdmin: needsAdmin += 1
-                case .failed, .changed, .skippedRunning: failed += 1
+                case .failed, .changed, .skippedRunning: if !stayedOpen { failed += 1 }
                 }
                 self.updateAllProgress?.done = index + 1
             }
             self.updateAllProgress = nil
             self.summary = String(localized: "\(updated) updated") + (failed > 0 ? String(localized: ", \(failed) failed") : "")
                 + (stopped > 0 ? String(localized: ", \(stopped) skipped") : "") + "."
-            onFinished?(UpdateAllSummary(updated: updated, failed: failed, skippedOpen: 0, needsAdmin: needsAdmin, stopped: stopped))
+            // An enforced run is recorded before its summary, so the summary notification can point at it.
+            if enforced != nil { record() }
+            onFinished?(UpdateAllSummary(updated: updated, failed: failed, skippedOpen: 0, needsAdmin: needsAdmin, stopped: stopped,
+                                         quitAfterFinalDeferral: finalQuit, couldNotQuit: couldNotQuit))
         }
         return true
     }
@@ -1570,7 +1806,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             let admin = mayUseAdmin(row)
             let start = beginRun()
             launch {
-                let step = await self.performUpdate(path: pending.path, quit: true, interactive: false, admin: admin, cancellable: true)
+                let step = await self.performUpdate(path: pending.path, quit: true, interactive: false, admin: admin, cancellable: true,
+                                                    allowUpgrade: pending.allowUpgrade)
                 self.recordRun(start, trigger: .singleApp, items: [self.historyItem(path: pending.path, before: row, step)])
             }
         case .rollback:
@@ -1584,6 +1821,70 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     }
     public func cancelQuit() { pendingQuit = nil }
 
+    // MARK: Report Missing App
+
+    /// Explains one app for a missing-app report. nil (fixtures): the report says the reasoning is not available.
+    @_spi(Testing) public var explainApp: AppUpdateExplain?
+    /// Copies a report to the clipboard; false when nothing was copied. `live()` sets the real pasteboard.
+    @_spi(Testing) public var copyToClipboard: @MainActor (String) -> Bool = { _ in false }
+    /// Where reports are filed. nil: the report is only copied.
+    @_spi(Testing) public var reportRepository: URL? = PublicLinks.repository
+    /// The Patched and macOS versions a report names. `live()` sets Patched's.
+    @_spi(Testing) public var reportPatchedVersion: String?
+    @_spi(Testing) public var reportMacOSVersion: String = {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
+    }()
+    /// What the last Report Missing App click did, for the Applications screen. Cleared by dismissing it.
+    @Published public private(set) var reportNotice: String?
+    public func dismissReportNotice() { reportNotice = nil }
+
+    /// Rows whose menu has Report Missing App: no update source was found, or only an unconfirmed one. Never
+    /// Patched itself, a hidden app, an App Store app, or an app the catalogue already knows is updated elsewhere.
+    public func offersMissingAppReport(_ row: AppUpdateRow) -> Bool {
+        guard !row.isPatchedItself, !row.isIgnored, row.outcome?.app.isAppStore != true else { return false }
+        switch row.status {
+        case .noSource: return row.outcome?.noSourceReason == .noPublicFeed
+        case .notInstallable: return row.outcome?.lowConfidence == true && row.outcome?.edSignatureBlock == nil
+        default: return false
+        }
+    }
+    public func canReportMissingApp(_ row: AppUpdateRow) -> Bool {
+        offersMissingAppReport(row) && row.activity == .idle && reportTask == nil
+    }
+    private var reportTask: Task<Void, Never>?
+
+    /// A click on Report Missing App: explains the app afresh, copies the report, and opens a pre-filled issue on
+    /// the public repository for the person to read and submit. Patched sends nothing itself.
+    public func reportMissingApp(id: String) {
+        guard let row = row(id: id), canReportMissingApp(row) else { return }
+        let explain = explainApp, opener = urlOpener, repository = reportRepository
+        let name = row.name, path = row.path, bundleID = row.bundleID, version = row.installedVersion
+        let status = row.status == .noSource ? "no update source found" : "unconfirmed match (\(row.source))"
+        let patched = reportPatchedVersion, macOS = reportMacOSVersion
+        reportNotice = nil
+        reportTask = Task { [weak self] in
+            var trace: [String]?
+            if let explain { trace = (try? await explain(path)) ?? nil }
+            guard let self else { return }
+            defer { self.reportTask = nil }
+            let report = MissingAppReport.make(name: name, path: path, bundleID: bundleID, version: version, status: status,
+                                               trace: trace, patchedVersion: patched, macOSVersion: macOS)
+            let copied = self.copyToClipboard(report.clipboardText)
+            let opened = repository.flatMap { report.issueURL(repository: $0) }.map { opener.open($0) } ?? false
+            switch (opened, copied) {
+            case (true, true):
+                self.reportNotice = String(localized: "A report for \(name) is open in your browser. It's also copied, so you can email it to hello@patched.im instead.")
+            case (true, false):
+                self.reportNotice = String(localized: "A report for \(name) is open in your browser.")
+            case (false, true):
+                self.reportNotice = String(localized: "A report for \(name) is copied. Paste it into an email to hello@patched.im.")
+            case (false, false):
+                self.reportNotice = String(localized: "Couldn't open or copy a report for \(name). Email hello@patched.im with the app's name.")
+            }
+        }
+    }
+
     /// Re-reads backups, unfinished and unreadable journals, and whether the catalogue can be loaded.
     public func refreshInstallerState() async {
         let installer = installer, probe = probeCatalogue
@@ -1596,10 +1897,82 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         applyBackups(state.1)
     }
 
+    // MARK: Backups
+
+    /// Deletes backups older than the "Keep backups" choice allows. The default (and no setting) does nothing. Skipped
+    /// while anything is running; update runs and single updates call `runBackupRetention()` themselves, before they
+    /// release the busy state. Deletion is off the main actor and the installer refuses anything an unfinished
+    /// transaction still needs.
+    @_spi(Testing) public func applyBackupRetention() async {
+        guard !isWorking, phase == .idle else { return }
+        // Roll Back is offered from the backups on disk, so it is withdrawn for whatever was just deleted.
+        if await runBackupRetention() {
+            await refreshInstallerState()
+            if backupUsage != nil { await refreshBackupUsage() }
+        }
+    }
+
+    /// Returns whether anything was deleted.
+    @discardableResult
+    private func runBackupRetention() async -> Bool {
+        guard let cutoff = backupRetention?.retention.cutoff(now: retentionNow()) else { return false }
+        let installer = installer
+        let result = await Self.background { installer.deleteBackups(olderThan: cutoff) }
+        return result.deletedCount > 0
+    }
+
+    /// Reads the backups folder's size off the main actor. Callers that arrive while a read is running wait for that
+    /// read instead of starting another walk of the folder, and an unchanged result is not published again, so a view
+    /// that refreshes when it updates cannot feed itself.
+    public func refreshBackupUsage() async {
+        if let running = backupUsageTask { await running.value; return }
+        let installer = installer
+        let task = Task { await Self.background { installer.backupUsage() } }
+        backupUsageTask = task
+        let usage = await task.value
+        backupUsageTask = nil
+        backupUsageReads &+= 1
+        let fresh = BackupUsage(apps: usage.apps, bytes: usage.bytes)
+        if backupUsage != fresh { backupUsage = fresh }
+    }
+    private var backupUsageTask: Task<(apps: Int, bytes: Int64), Never>?
+    /// How many times the backups folder has been measured. For checks.
+    @_spi(Testing) public private(set) var backupUsageReads = 0
+
+    /// Delete Backups…: every backup, under the installer's safety rules. Runs as an operation, so it cannot overlap an
+    /// update, and Roll Back is withdrawn for what was deleted when it ends.
+    public func deleteAllBackups() {
+        guard !isWorking, phase == .idle else { return }
+        backupCleanupNote = nil
+        let installer = installer
+        launch({ [weak self] in
+            let result = await Self.background { installer.deleteBackups(olderThan: nil) }
+            self?.backupCleanupNote = Self.cleanupNote(result)
+        }, then: { [weak self] in
+            guard let self else { return }
+            Task { await self.refreshBackupUsage() }
+        })
+    }
+
+    nonisolated static func cleanupNote(_ result: BackupCleanupResult) -> String? {
+        if result.skippedBecauseBusy {
+            return String(localized: "Some backups were kept because an update is unfinished or in progress. Try again when it is done.")
+        }
+        if !result.failedPaths.isEmpty { return String(localized: "Some backups could not be deleted.") }
+        return nil
+    }
+
+    /// Show in Finder: opens the backups folder.
+    @discardableResult public func showBackupsInFinder() -> Bool {
+        guard let folder = installer.backupsFolder else { return false }
+        return urlOpener.open(URL(fileURLWithPath: folder, isDirectory: true))
+    }
+
     @_spi(Testing) public func waitUntilIdle() async {
         await checkTask?.value
         await operation?.value
         await openTask?.value
+        await reportTask?.value
         await selfApplyTask?.value
         await macOSApplyTask?.value
         await selfInstallTask?.value
@@ -1614,10 +1987,12 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// Internal so the Self Service controller shares the same busy state.
     func launch(_ work: @escaping @MainActor () async -> Void, then: (@MainActor () -> Void)? = nil) {
         isWorking = true
-        epoch += 1; pendingQuit = nil; deferredQuit = nil
+        epoch += 1; pendingQuit = nil; pendingUpgrade = nil; deferredQuit = nil
         operation = Task { [weak self] in
             await work()
             guard let self else { return }
+            // Still busy here, so nothing else can start while old backups are deleted.
+            await self.runBackupRetention()
             await self.refreshInstallerState()
             self.isWorking = false
             self.operation = nil
@@ -1686,15 +2061,18 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
 
     private func endAdminInteraction() { currentAdmin = nil; adminToken = nil; installerWait = nil }
 
+    /// `allowUpgrade`: only a confirmed click on one row may install a major upgrade. Everything else (Update All, an
+    /// automatic run, a notification) leaves an offer that has become a major upgrade since the last check.
     private func performUpdate(path: String, quit: Bool, interactive: Bool, admin: Bool, onlyKeys: Set<String>? = nil,
-                               cancellable: Bool = false) async -> StepResult {
+                               cancellable: Bool = false, allowUpgrade: Bool = false) async -> StepResult {
         stepInfo[path] = nil
         guard let shown = row(id: path), shown.outcome != nil else { return .failed }
-        mutate(path) { $0.activity = .updating; $0.result = nil; $0.progress = nil; $0.cancelRequested = false }
+        let quitsWhenReady = quit && shown.bundleID.map { appIsRunning($0, path) } == true
+        mutate(path) { $0.activity = .updating; $0.result = nil; $0.progress = nil; $0.cancelRequested = false; $0.quitsWhenReady = quitsWhenReady }
         // Whatever way this ends, the row stops showing progress and Cancel.
         defer {
             if cancellablePath == path { cancellablePath = nil }
-            mutate(path) { $0.progress = nil; $0.cancelRequested = false }
+            mutate(path) { $0.progress = nil; $0.cancelRequested = false; $0.quitsWhenReady = false }
         }
         // Rescan this one app and check it afresh; install only what is still an installable update now.
         let recheck = recheckApp
@@ -1706,7 +2084,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             }
             // A notification-scoped run installs only the very offer that was advertised.
             let inScope = onlyKeys.map { keys in Self.updateKey(fresh).map(keys.contains) ?? false } ?? true
-            guard case .updateAvailable = fresh.result, fresh.installable, inScope else {
+            guard case .updateAvailable = fresh.result, fresh.installable, inScope, allowUpgrade || fresh.majorUpgrade == nil else {
                 var row = makeRow(fresh, icon: shown.icon)
                 row.rollbackVersion = shown.rollbackVersion
                 row.rollbackUnsupported = shown.rollbackUnsupported
@@ -1794,7 +2172,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             if case .appRunning = refusal, !quit {
                 if interactive {
                     deferredQuit = .init(path: path, action: .update, message: String(localized: "\(name) is open. Quit it, update, and reopen it?"),
-                                         epoch: epoch, installedVersion: shown.installedVersion)
+                                         epoch: epoch, installedVersion: shown.installedVersion, allowUpgrade: allowUpgrade)
                 }
                 mutate(path) {
                     $0.activity = .idle
@@ -1874,6 +2252,12 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     func recordDeferredAutomaticRun() {
         guard let reason = automaticRunWaitReason else { return }
         recordRun(beginRun(), trigger: .scheduled, items: [], outcome: .deferred, note: reason)
+    }
+
+    /// Not Now answers to the enforced-updates question: a scheduled run with one line per app deferred.
+    func recordEnforcedDeferrals(_ items: [HistoryItem]) {
+        guard !items.isEmpty else { return }
+        recordRun(RunStart(at: historyNow(), appsChecked: items.count, updatesFound: items.count), trigger: .scheduled, items: items)
     }
 
     /// Reads the newest run from the store again (at launch, and when History is shown, to see command-line runs).
@@ -2238,6 +2622,9 @@ struct LazyInstaller: AppUpdateInstalling {
         return await installer.recoverUnfinished(quitIfRunning: quitIfRunning)
     }
     func allBackups() -> [BackupRecord] { (try? real())?.allBackups() ?? [] }
+    func backupUsage() -> (apps: Int, bytes: Int64) { (try? real())?.backupUsage() ?? (0, 0) }
+    func deleteBackups(olderThan cutoff: Date?) -> BackupCleanupResult { (try? real())?.deleteBackups(olderThan: cutoff) ?? BackupCleanupResult() }
+    var backupsFolder: String? { state.locations?.backups }
     func unfinishedTransactionCount() -> Int { (try? real())?.unfinishedTransactionCount() ?? 0 }
     func unreadableJournalPaths() -> [String] { (try? real())?.unreadableJournalPaths() ?? [] }
 }

@@ -60,6 +60,15 @@ public enum SparkleResolver {
                 guard let installed = installedBuild ?? installedShortVersion,
                       VersionComparator.compare(installed, required) != .orderedAscending else { continue }
             }
+            // An informational release applies to every installed version, or only to those below one of its
+            // `belowVersion` entries; one that doesn't apply is an ordinary release for this copy.
+            var informational = false
+            if item.informational {
+                let installed = installedBuild ?? installedShortVersion
+                informational = item.informationalBelow.isEmpty || item.informationalBelow.contains { below in
+                    installed.map { VersionComparator.compare($0, below) == .orderedAscending } ?? true
+                }
+            }
             let build = item.version, short = item.shortVersion
             guard let comparable = build ?? short else { continue }
             guard let urlString = enclosure.url, let url = URL(string: urlString, relativeTo: feed)?.absoluteURL else { continue }
@@ -68,7 +77,8 @@ public enum SparkleResolver {
                 displayVersion: short ?? comparable, buildVersion: build, downloadURL: url,
                 edSignature: item.edSignature, length: enclosure.length.flatMap { Int($0) },
                 minimumSystemVersion: item.minimumSystemVersion,
-                format: ArtifactFormat.infer(from: url, mimeType: enclosure.type), source: .sparkle(feed: feed))
+                format: ArtifactFormat.infer(from: url, mimeType: enclosure.type), source: .sparkle(feed: feed),
+                minimumAutoupdateVersion: item.minimumAutoupdateVersion, informational: informational)
             if let current = best, VersionComparator.compare(comparable, current.version) != .orderedDescending { continue }
             best = (comparable, offer)
         }
@@ -82,6 +92,10 @@ private struct AppcastItem {
     struct Enclosure { var url, length, type: String? }
     var enclosure: Enclosure?
     var minimumUpdateVersion: String?
+    var minimumAutoupdateVersion: String?
+    var informational = false
+    /// `<sparkle:belowVersion>` entries inside `<sparkle:informationalUpdate>` (at most 16 kept).
+    var informationalBelow: [String] = []
     var version, shortVersion, edSignature, minimumSystemVersion, maximumSystemVersion, channel, os, hardwareRequirements: String?
 }
 
@@ -95,8 +109,8 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
     private func byteCount(_ item: AppcastItem) -> Int {
         [item.enclosure?.url, item.enclosure?.length, item.enclosure?.type, item.version,
          item.shortVersion, item.edSignature, item.minimumSystemVersion, item.maximumSystemVersion,
-         item.minimumUpdateVersion, item.channel, item.os, item.hardwareRequirements]
-            .compactMap { $0 }.reduce(0) { $0 + $1.utf8.count }
+         item.minimumUpdateVersion, item.minimumAutoupdateVersion, item.channel, item.os, item.hardwareRequirements]
+            .compactMap { $0 }.reduce(0) { $0 + $1.utf8.count } + item.informationalBelow.reduce(0) { $0 + $1.utf8.count }
     }
     private func bounded(_ value: String?) -> String? {
         guard let value else { return nil }
@@ -115,10 +129,13 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
     }
     private var current: AppcastItem?
     private var deltaDepth = 0
+    /// Inside `<sparkle:informationalUpdate>`, where `<sparkle:belowVersion>` belongs.
+    private var inInformational = false
     private var capturing: String?
     private var text = ""
     private static let captured: Set<String> = ["version", "shortVersionString", "edSignature", "minimumSystemVersion",
-                                                "minimumUpdateVersion", "maximumSystemVersion", "channel", "os", "hardwareRequirements"]
+                                                "minimumUpdateVersion", "maximumSystemVersion", "channel", "os", "hardwareRequirements",
+                                                "minimumAutoupdateVersion", "belowVersion"]
 
     private func isSparkle(_ namespace: String?, _ qName: String?, _ name: String) -> Bool {
         if let namespace, !namespace.isEmpty { return namespace == SparkleResolver.namespace }
@@ -157,7 +174,9 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
             }
         } else if current != nil {
             if name == "deltas" { deltaDepth += 1 }
-            else if deltaDepth == 0, Self.captured.contains(name) { capturing = name; text = "" }
+            else if deltaDepth == 0, name == "informationalUpdate" { current?.informational = true; inInformational = true }
+            // `belowVersion` counts only inside `informationalUpdate`.
+            else if deltaDepth == 0, Self.captured.contains(name), name != "belowVersion" || inInformational { capturing = name; text = "" }
         }
     }
 
@@ -165,6 +184,7 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
         let name = local(elementName)
         if isSparkle(namespaceURI, qName, elementName) {
             if name == "deltas", deltaDepth > 0 { deltaDepth -= 1 }
+            if name == "informationalUpdate" { inInformational = false }
             if capturing == name {
                 let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 capturing = nil
@@ -172,7 +192,7 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
             }
         } else if name == "item", let item = current {
             if item.enclosure != nil { items.append(item); retained += byteCount(item) }
-            current = nil; capturing = nil; text = ""
+            current = nil; capturing = nil; text = ""; inInformational = false
         }
     }
 
@@ -185,6 +205,8 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
         case "edSignature": item.edSignature = item.edSignature ?? value
         case "minimumSystemVersion": item.minimumSystemVersion = item.minimumSystemVersion ?? value
         case "minimumUpdateVersion": item.minimumUpdateVersion = value
+        case "minimumAutoupdateVersion": item.minimumAutoupdateVersion = value
+        case "belowVersion": if item.informationalBelow.count < 16 { item.informationalBelow.append(value) }
         case "maximumSystemVersion": item.maximumSystemVersion = value
         case "channel": item.channel = value
         case "os": item.os = item.os ?? value

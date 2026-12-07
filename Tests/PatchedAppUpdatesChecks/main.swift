@@ -105,6 +105,16 @@ final class FakeInstaller: AppUpdateInstalling, @unchecked Sendable {
     func unreadableJournalPaths() -> [String] { unreadable }
     func unfinishedTransactionCount() -> Int { unfinished }
 
+    /// "deleteBackups all" or "deleteBackups <cutoff, seconds since 1970>"; deleting empties the backups, as the real one does.
+    func deleteBackups(olderThan cutoff: Date?) -> BackupCleanupResult {
+        recorder.note("deleteBackups " + (cutoff.map { String(Int($0.timeIntervalSince1970)) } ?? "all"))
+        let gone = backups.count
+        backups = []
+        return BackupCleanupResult(deletedCount: gone)
+    }
+    func backupUsage() -> (apps: Int, bytes: Int64) { recorder.note("backupUsage"); return (backups.count, 1_500_000_000) }
+    var backupsFolder: String? { "/fake/backups" }
+
     // Progress: the handler the controller gave the last update, so a test's update handler can report steps.
     private var _progress: UpdateProgressHandler?
     func emit(_ step: UpdateProgress) { lock.withLock { _progress }?(step) }
@@ -136,9 +146,14 @@ func app(_ name: String, id: String? = nil, version: String = "1.0") -> Installe
     InstalledApp(name: name, path: "/Fake/\(name).app", bundleID: id ?? "com.example.\(name.lowercased())",
                  shortVersion: version, build: version)
 }
-func offer(_ version: String, format: ArtifactFormat = .zip, source: UpdateSource? = nil, build: String? = nil) -> UpdateOffer {
+/// Most checks move 1.0 to 2.0, which would be a major upgrade by the first-number rule, so by default the offer
+/// carries Sparkle's `minimumAutoupdateVersion` of 0 (the developer says any version may update automatically).
+/// `upgrade: true` leaves it out, so the first-number rule decides (see UpgradeChecks.swift).
+func offer(_ version: String, format: ArtifactFormat = .zip, source: UpdateSource? = nil, build: String? = nil,
+           upgrade: Bool = false) -> UpdateOffer {
     UpdateOffer(displayVersion: version, buildVersion: build ?? version, downloadURL: URL(string: "https://example.com/\(version).zip")!,
-                format: format, source: source ?? .sparkle(feed: URL(string: "https://example.com/feed.xml")!))
+                format: format, source: source ?? .sparkle(feed: URL(string: "https://example.com/feed.xml")!),
+                minimumAutoupdateVersion: upgrade ? nil : "0")
 }
 func outcome(_ app: InstalledApp, _ result: CheckResult, source: UpdateSource? = nil, noSource: Bool = false, low: Bool = false, installable: Bool? = nil) -> AppCheckOutcome {
     var installableValue = false
@@ -772,14 +787,17 @@ check("offscreen: the Updates view paints rows, in light and dark, and is inert"
 }
 
 registerBackgroundCheckChecks()
+registerBackupRetentionChecks()
 registerAdminUpdateChecks()
 registerAutomaticUpdateChecks()
 registerAutomaticSelfUpdateChecks()
+registerEnforcedUpdateChecks()
 registerUpdateAllEntryChecks()
 registerAppStoreChecks()
 registerMenuAndManualAdminChecks()
 registerAppsListChecks()
 registerNoSourceActionChecks()
+registerMissingAppReportChecks()
 registerSelfUpdateChecks()
 registerProgressAndCancelChecks()
 registerSelfServiceChecks()
@@ -792,6 +810,8 @@ registerHistoryScreenChecks()
 registerHistoryAppsLineChecks()
 registerHistoryRenderChecks()
 registerHistoryExportChecks()
+registerWhatsNewChecks()
+registerUpgradeChecks()
 
 var failures = 0
 for (name, action) in cases {

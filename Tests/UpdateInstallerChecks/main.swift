@@ -295,12 +295,13 @@ struct World {
     let downloader: FakeDownloader
     let archive: String
 }
-func world(format: ArtifactFormat = .zip, installedKey: String? = nil, newShort: String = "2.0", newBuild: String = "200",
+/// `newKey`: the SUPublicEDKey the new version carries; by default the installed one (`.some(nil)` for none).
+func world(format: ArtifactFormat = .zip, installedKey: String? = nil, newKey: String?? = .none, newShort: String = "2.0", newBuild: String = "200",
            newID: String = bundleID, newTeam: String = teamA, nestedApp: String? = nil) throws -> World {
     let box = try Sandbox()
     let target = try makeApp(at: box.apps + "/Example.app", short: "1.0", build: "100", edKey: installedKey)
     let source = box.fixtures + "/src"
-    try makeApp(at: source + "/Example.app", id: newID, short: newShort, build: newBuild, team: newTeam, edKey: installedKey)
+    try makeApp(at: source + "/Example.app", id: newID, short: newShort, build: newBuild, team: newTeam, edKey: newKey ?? installedKey)
     if let nestedApp {
         for bundle in [target, source + "/Example.app"] {
             try FileManager.default.createDirectory(atPath: bundle + "/" + nestedApp + "/Contents/MacOS", withIntermediateDirectories: true)
@@ -506,6 +507,43 @@ check("EdDSA: good signature installs, bad and missing are refused") {
     try expectClean(w.box); try expectEqual(try version(w.target), "1.0")
     let report = try await installer(w.box, downloader: w.downloader).update(appAt: w.target, offer: offer(url, ed: good))
     try expectEqual(report.status, .installed)
+}
+check("EdDSA key rotation: a new key is accepted only from the same team, carried by the new app, and matching the download") {
+    let oldKey = Curve25519.Signing.PrivateKey(), newKey = Curve25519.Signing.PrivateKey()
+    let oldPublic = oldKey.publicKey.rawRepresentation.base64EncodedString()
+    let newPublic = newKey.publicKey.rawRepresentation.base64EncodedString()
+    let url = "https://example.test/v2.zip"
+    // The developer rotated keys: the download is signed with the key the new app carries, same team.
+    let rotated = try world(installedKey: oldPublic, newKey: newPublic)
+    let rotatedSig = try newKey.signature(for: Data(contentsOf: URL(fileURLWithPath: rotated.archive))).base64EncodedString()
+    let report = try await installer(rotated.box, downloader: rotated.downloader).update(appAt: rotated.target, offer: offer(url, ed: rotatedSig))
+    try expectEqual(report.status, .installed); try expectEqual(try version(rotated.target), "2.0")
+    // Another team's app carrying the new key is refused, even though the signature matches that key.
+    let otherTeam = try world(installedKey: oldPublic, newKey: newPublic, newTeam: teamB)
+    let otherSig = try newKey.signature(for: Data(contentsOf: URL(fileURLWithPath: otherTeam.archive))).base64EncodedString()
+    do {
+        _ = try await installer(otherTeam.box, downloader: otherTeam.downloader).update(appAt: otherTeam.target, offer: offer(url, ed: otherSig))
+        try expect(false, "another team's rotated key was accepted")
+    } catch let refusal as InstallRefusal { try expect(refusal.code != "installed", "unexpected: \(refusal.code)") }
+    try expectClean(otherTeam.box); try expectEqual(try version(otherTeam.target), "1.0")
+    // Signed with a key the new app does not carry: refused.
+    let stray = try world(installedKey: oldPublic, newKey: newPublic)
+    let straySig = try Curve25519.Signing.PrivateKey().signature(for: Data(contentsOf: URL(fileURLWithPath: stray.archive))).base64EncodedString()
+    try await expectRefusal("ed_signature_invalid") { _ = try await installer(stray.box, downloader: stray.downloader).update(appAt: stray.target, offer: offer(url, ed: straySig)) }
+    try expectClean(stray.box); try expectEqual(try version(stray.target), "1.0")
+    // The new app drops its key: refused (Sparkle supports rotation, not removal).
+    let dropped = try world(installedKey: oldPublic, newKey: .some(nil))
+    let droppedSig = try newKey.signature(for: Data(contentsOf: URL(fileURLWithPath: dropped.archive))).base64EncodedString()
+    try await expectRefusal("ed_signature_invalid") { _ = try await installer(dropped.box, downloader: dropped.downloader).update(appAt: dropped.target, offer: offer(url, ed: droppedSig)) }
+    try expectClean(dropped.box); try expectEqual(try version(dropped.target), "1.0")
+    // The new app keeps the old key, and the download is not signed with it: plain refusal.
+    let same = try world(installedKey: oldPublic)
+    let sameSig = try newKey.signature(for: Data(contentsOf: URL(fileURLWithPath: same.archive))).base64EncodedString()
+    try await expectRefusal("ed_signature_invalid") { _ = try await installer(same.box, downloader: same.downloader).update(appAt: same.target, offer: offer(url, ed: sameSig)) }
+    try expectClean(same.box); try expectEqual(try version(same.target), "1.0")
+    // A missing or malformed signature is never a rotation.
+    let missing = try world(installedKey: oldPublic, newKey: newPublic)
+    try await expectRefusal("ed_signature_missing") { _ = try await installer(missing.box, downloader: missing.downloader).update(appAt: missing.target, offer: offer(url)) }
 }
 check("EdDSA: a malformed pinned key fails closed, no key skips the check") {
     let box = try Sandbox()
@@ -781,6 +819,104 @@ check("helper classes: extensions and crash reporters are ignorable, nested apps
     try expectEqual(BundleProcessScan.classify(executable: "/Applications/Bar.app/Contents/PlugIns/W.appex/Contents/MacOS/W", bundle: b), .other, "outside the bundle")
     try expectEqual(BundleProcessScan.classify(executable: "/Applications/Foo.app2/Contents/Library/LoginItems/A.app/Contents/MacOS/A", bundle: b), .other, "sibling bundle")
     try expectEqual(BundleProcess(pid: 1, executablePath: b + "/Contents/PlugIns/W.appex/Contents/MacOS/W").classification(inBundle: b + "/"), .ignorable, "trailing slash")
+}
+check("held by another app: the rule needs an .other helper with a known parent that is not launchd and not in the bundle") {
+    let b = "/Applications/Claude.app"
+    let host = b + "/Contents/Helpers/chrome-native-host"
+    let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    func held(_ p: BundleProcess) -> Bool { p.isHeldByAnotherApp(inBundle: b) }
+    try expect(held(BundleProcess(pid: 9, executablePath: host, parentPID: 500, parentExecutablePath: chrome)), "chrome-parented helper")
+    try expectEqual(BundleProcess(pid: 9, executablePath: host, parentPID: 500, parentExecutablePath: chrome).parentAppName, "Google Chrome")
+    try expectEqual(BundleProcessScan.appName(ofExecutable: "/usr/local/bin/tool"), "tool", "executable name fallback")
+    try expect(!held(BundleProcess(pid: 9, executablePath: host)), "unknown parent")
+    try expect(!held(BundleProcess(pid: 9, executablePath: host, parentPID: 1, parentExecutablePath: "/sbin/launchd")), "launchd parent")
+    try expect(!held(BundleProcess(pid: 9, executablePath: host, parentPID: 500, parentExecutablePath: b + "/Contents/MacOS/Claude")), "parent inside the bundle")
+    try expect(!held(BundleProcess(pid: 9, executablePath: host, parentPID: 500, parentExecutablePath: nil)), "parent path unknown")
+    try expect(!held(BundleProcess(pid: 9, executablePath: b + "/Contents/PlugIns/W.appex/Contents/MacOS/W", parentPID: 500, parentExecutablePath: chrome)), "ignorable")
+    try expect(!held(BundleProcess(pid: 9, executablePath: b + "/Contents/Library/LoginItems/A.app/Contents/MacOS/A", parentPID: 500, parentExecutablePath: chrome)), "quittable")
+    // The pure scan fills in the parent through the lookups it is given.
+    let found = BundleProcessScan.filter(pids: [9, 10], bundle: b,
+                                         pathOf: { [9: host, 10: "/x/other", 500: chrome][$0] }, parentOf: { $0 == 9 ? 500 : 1 })
+    try expectEqual(found, [BundleProcess(pid: 9, executablePath: host, parentPID: 500, parentExecutablePath: chrome)])
+}
+check("held by another app: the whole ancestry counts, and the app's own processes are exempt") {
+    let b = "/Applications/Claude.app"
+    let host = b + "/Contents/Helpers/chrome-native-host"
+    let jbr = b + "/Contents/jbr/bin/java"
+    let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    // The app's executable is a shell script: the app's pid is the bash process, outside the bundle.
+    let viaBash = BundleProcess(pid: 9, executablePath: jbr, parentPID: 700, parentExecutablePath: "/bin/bash")
+    try expect(viaBash.isHeldByAnotherApp(inBundle: b), "without the app's pids a bash parent counts as another app")
+    try expect(!viaBash.isHeldByAnotherApp(inBundle: b, appPIDs: [700]), "bash is the app's own process")
+    try expect(viaBash.isHeldByAnotherApp(inBundle: b, appPIDs: [701]), "an unrelated pid exempts nothing")
+    // app (inside, 600) -> /bin/sh (650) -> helper, walked from the lookups.
+    let paths: [pid_t: String] = [9: host, 650: "/bin/sh", 600: b + "/Contents/MacOS/Claude", 500: chrome, 800: "/bin/zsh"]
+    let parents: [pid_t: pid_t] = [9: 650, 650: 600, 600: 1, 10: 500, 500: 1]
+    let viaSh = BundleProcessScan.filter(pids: [9], bundle: b, pathOf: { paths[$0] }, parentOf: { parents[$0] })
+    try expectEqual(viaSh.count, 1)
+    try expectEqual(viaSh[0].parentPID, 650)
+    try expectEqual(viaSh[0].parentExecutablePath, "/bin/sh")
+    try expectEqual(viaSh[0].ancestors.map(\.pid), [650, 600], "ancestors nearest first, stopping at launchd")
+    try expect(!viaSh[0].isHeldByAnotherApp(inBundle: b), "app -> sh -> helper is the app's own")
+    try expect(BundleProcessScan.heldByAnotherApp(viaSh, bundle: b).isEmpty, "filter")
+    // Chrome (outside) -> helper, grandparent launchd: still held.
+    let viaChrome = BundleProcessScan.filter(pids: [10], bundle: b, pathOf: { [10: host, 500: chrome][$0] }, parentOf: { parents[$0] })
+    try expectEqual(viaChrome.count, 1)
+    try expectEqual(viaChrome[0].ancestors.map(\.pid), [500])
+    try expect(viaChrome[0].isHeldByAnotherApp(inBundle: b), "chrome-held helper")
+    try expect(!viaChrome[0].isHeldByAnotherApp(inBundle: b, appPIDs: [500]), "parent in appPIDs")
+    // Chrome -> zsh -> helper stays held; a cycle in the parents does not hang.
+    let deep = BundleProcessScan.filter(pids: [9], bundle: b, pathOf: { [9: host, 800: "/bin/zsh", 500: chrome][$0] },
+                                        parentOf: { [9: 800, 800: 500, 500: 1][$0] })
+    try expectEqual(deep[0].ancestors.map(\.pid), [800, 500])
+    try expect(deep[0].isHeldByAnotherApp(inBundle: b), "chrome -> zsh -> helper")
+    let cyclic = BundleProcessScan.filter(pids: [9], bundle: b, pathOf: { [9: host, 800: "/bin/zsh", 500: chrome][$0] },
+                                          parentOf: { [9: 800, 800: 500, 500: 800][$0] })
+    try expectEqual(cyclic[0].ancestors.map(\.pid), [800, 500], "cycle stops at a pid seen before")
+    let selfLoop = BundleProcessScan.filter(pids: [9], bundle: b, pathOf: { [9: host][$0] }, parentOf: { _ in 9 })
+    try expect(selfLoop[0].ancestors.count <= 1, "self-parented process hung or looped")
+    let endless = BundleProcessScan.filter(pids: [9], bundle: b, pathOf: { $0 == 9 ? host : "/bin/x" }, parentOf: { $0 + 1000 })
+    try expectEqual(endless[0].ancestors.count, 32, "bounded at 32 steps")
+}
+check("held by another app: refused before anything is quit, whether or not the app is open; nothing is relaunched") {
+    let url = "https://example.test/v2.zip"
+    let chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+    for open in [true, false] {
+        let w = try world()
+        let running = FakeRunningApps()
+        if open { running.set(running: w.target, willQuit: true) }
+        running.set(helpers: [BundleProcess(pid: 4321, executablePath: w.target + "/Contents/Helpers/chrome-native-host",
+                                            parentPID: 600, parentExecutablePath: chrome)], at: w.target)
+        do {
+            _ = try await installer(w.box, downloader: w.downloader, running: running).update(appAt: w.target, offer: offer(url),
+                                                                                            options: UpdateOptions(quitIfRunning: true))
+            throw CheckFailure(description: "updated although another app holds a helper (open=\(open))")
+        } catch let refusal as InstallRefusal {
+            try expectEqual(refusal.code, "held_by_other_app", "open=\(open): \(refusal)")
+            try expect(refusal.message.contains("Google Chrome") && refusal.message.contains("chrome-native-host"), "not named: \(refusal.message)")
+        }
+        try expectEqual(running.quitRequests, 0, "the app was asked to quit (open=\(open))")
+        try expectEqual(running.processQuitRequests, [], "a process was asked to quit")
+        try expectEqual(running.relaunched, [], "relaunched (open=\(open))")
+        try expectEqual(w.downloader.calls, 0, "downloaded (open=\(open))")
+        try expectEqual(try version(w.target), "1.0"); try expectClean(w.box)
+    }
+}
+check("held by another app: a helper parented by launchd or by the app itself keeps the old behaviour (quit, grace, helper_running, reopen)") {
+    let url = "https://example.test/v2.zip"
+    for (parentPID, parentPath) in [(pid_t(1), { (_: String) in "/sbin/launchd" }), (pid_t(700), { (t: String) in t + "/Contents/MacOS/Claude" })] {
+        let w = try world()
+        let running = FakeRunningApps()
+        running.set(running: w.target, willQuit: true)
+        running.set(helpers: [BundleProcess(pid: 4321, executablePath: w.target + "/Contents/Helpers/chrome-native-host",
+                                            parentPID: parentPID, parentExecutablePath: parentPath(w.target))], at: w.target)
+        try await expectRefusal("helper_running") {
+            _ = try await installer(w.box, downloader: w.downloader, running: running).update(appAt: w.target, offer: offer(url),
+                                                                                            options: UpdateOptions(quitIfRunning: true))
+        }
+        try expectEqual(running.quitRequests, 1, "parent \(parentPID): app was not quit")
+        try expectEqual(running.relaunched, [w.target], "parent \(parentPID): app not reopened")
+    }
 }
 check("helper classes: a swap update goes ahead with only an extension and crash reporters running, and never asks them to quit") {
     for quit in [false, true] {
@@ -2353,6 +2489,7 @@ registerVendorPackageChecks()
 registerSelfServiceChecks()
 registerSelfUpdateChecks()
 registerSingleInstanceChecks()
+registerBackupCleanupChecks()
 
 // Run only the temporary-root migration checks when requested explicitly.
 if Array(CommandLine.arguments.dropFirst()) == ["--migration"] { cases.removeAll() }

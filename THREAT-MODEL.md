@@ -14,7 +14,13 @@ is experimental and off by default. Both are described at the end.
    private folder, capped at 4 GiB, and must match the feed's length, SHA-256 and
    SHA-512 whenever the feed gives them.
 3. **Sparkle EdDSA.** If the installed app has `SUPublicEDKey`, the update must
-   carry an EdDSA signature that verifies over the downloaded bytes.
+   carry an EdDSA signature that verifies over the downloaded bytes. Key rotation
+   follows Sparkle's own rule: a signature that does not verify against the
+   installed key is accepted only if the new app passes the code-signature check
+   pinned to the installed Team ID and Gatekeeper (step 5), carries a different
+   `SUPublicEDKey`, and the download verifies against that new key. The new key is
+   trusted because of the Team ID pin, never on its own; a dropped key, another
+   team or a key the download does not verify against is refused.
 4. **Unpacking.** Only Apple's `ditto` and `hdiutil` are used, called by full
    path with no shell. Disk images are attached read-only, never shown in Finder,
    and a password or licence prompt fails instead of waiting. Unpacking needs free
@@ -53,10 +59,22 @@ restore data.
 - Sparkle EdDSA public keys shipped inside installed apps.
 - The update feeds (Sparkle, Electron, Homebrew), but only to say where to
   download from. Everything they say is checked against the above.
-- The built-in feed list (a few Sparkle feeds compiled into Patched, for apps that
-  pin a Sparkle key but set their feed at runtime). An entry only locates a feed:
-  the Team ID and the app's EdDSA key are still enforced, so a wrong or hostile
-  entry cannot install anything the app's own pins reject.
+- The curated catalogue: per-app sources (Sparkle, Electron or a Homebrew cask), apps
+  with no update of their own, and developer package routes. A baseline is compiled into
+  Patched. At most once a day `catalogue/catalogue.json` and its `.sig` are fetched from
+  `raw.githubusercontent.com` (256 KB cap, single anonymous GET each, no user data) and
+  used only if the Ed25519 signature verifies against the release key built into Patched,
+  over `patched-catalogue-v1\n` followed by the file's bytes (so a release signature and a
+  catalogue signature can never stand in for each other); it has not expired; and its
+  serial is not lower than the last accepted one (no replay of an older signed file).
+  Decoding is strict (unknown keys, duplicates, non-https URLs, a package route outside
+  `/Applications` or without a 10-character Team ID are refused). The cached copy is
+  verified again on every read. An entry only locates a feed, cask or package: the Team
+  ID, notarisation, the app's EdDSA key and a package's Distribution and installer
+  signature are still enforced, so a wrong or hostile entry cannot install anything the
+  app's own pins reject. The worst a hostile signed catalogue can do is point an app at a
+  wrong but correctly signed source, or hide an app's updates as "updated elsewhere"; the
+  user's `catalogue.json` overrides any entry.
 - Apple's public App Store lookup (https, size-capped, strictly parsed), only to
   report a newer version of a Mac App Store app. It sends those apps' bundle IDs to
   Apple and nobody else, and its answer can never install anything (`app_store_managed`).
@@ -292,7 +310,8 @@ notarisation ticket).
 ## Automatic updates
 
 Off by default, set by the user in Settings or by an organisation through managed preferences
-(`AutomaticUpdatesEnabled`, `AutomaticUpdatesTime` and `AutomaticSelfUpdatesEnabled`, for `im.patched.app`). It is the one
+(`AutomaticUpdatesEnabled`, `AutomaticUpdatesTime`, `AutomaticSelfUpdatesEnabled`, `OpenAppDeferrals` and
+`OpenAppCountdownMinutes`, for `im.patched.app`). It is the one
 deliberate exception to "nothing installs until you choose Update". The only code that can
 start it is the scheduler's `runAutomaticIfDue`, after a successful check, when the setting
 (or "Also update Patched itself") is on, the chosen time has passed by no more than 6 hours and it is still the same day (the window never crosses midnight, so a late time has a shorter window), and no run is recorded for today.
@@ -304,8 +323,9 @@ all: the run installs no app and goes straight to Patched's own update.
 Exclusions, enforced twice (in Update All's selection and again in the automatic form):
 installer packages (Apple's Installer needs a password), root-owned or admin apps, including
 those with a developer package route (consent is never passed), Patched itself (it is never one of the run's apps; the separate opt-in "Also update Patched itself" uses the self-update path, see "Patched updating itself"), hidden apps and
-Mac App Store apps (the App Store is not even opened). Open apps are skipped and never quit,
-and recovery never runs. It waits while an install, roll back or recovery is running, and is
+Mac App Store apps (the App Store is not even opened). Open apps are skipped, and the run never
+quits an app unless the user or their organisation turn on enforced updates (see "Enforced updates for open apps"
+below), and it never force quits. Recovery never runs. It waits while an install, roll back or recovery is running, and is
 skipped after a check that mostly failed offline. It does not wake the Mac or hold power
 assertions. Roll back works as for any update.
 
@@ -318,6 +338,34 @@ is not exactly `HH:mm` is ignored and reported, and the user's time or 02:00 app
 while installing is blocked or a confirmation is open, and it does not dismiss one. An attacker who can write managed preferences already
 runs as root or controls the Mac's MDM, and gains nothing here that they could not do
 directly.
+
+### Enforced updates for open apps
+
+Off by default, only while automatic updates are on, set by the user ("Make open apps update" in Settings) or by
+`OpenAppDeferrals` (0 to 10, 0 is off) and `OpenAppCountdownMinutes` (1 to 60). With it on, an app the automatic run
+skipped because it was open is asked about afterwards in Patched's own window, with Update Now and Not Now. Each Not
+Now uses one deferral of that one update (keyed by path, version and build, so a newer version starts a fresh count;
+the counts are kept locally with the other automatic-update state). With none left, a final countdown runs and at
+zero Patched quits, updates and reopens the app through the same `quitAndUpdate` path as a confirmed click.
+
+- **What a malicious catalogue or feed can now cause.** Nothing new is installed: the question covers only what the
+  automatic run would install anyway (standard privilege, signed .app swaps that pass every check in "What is checked
+  for every update"), never installer packages, admin apps, App Store apps, hidden apps or Patched itself, and only the
+  exact offer the user was asked about is installed. What a hostile feed gains is the ability to make Patched ask, at
+  most once a day per update, for a polite quit of an app the user already has, and, after the deferrals run out, to
+  quit it after a visible countdown. A feed that keeps publishing new versions only restarts the count, so it delays
+  the countdown rather than hastening it. Before enforcement this needed a user's click.
+- **Countdown spoofing.** None from Patched's side: the question is Patched's own window, not a notification or a web
+  page, and no feed text appears in it beyond the app's name as installed on the Mac. Another app could draw a window
+  that looks like it, but it gains no power from Patched by doing so.
+- **Data loss.** The quit is the polite `NSRunningApplication.terminate()` that a confirmed Update already uses; Patched
+  never force quits or sends a signal. An app that asks about unsaved work and does not quit within the existing
+  timeout is left running and recorded as "Couldn't quit, app is waiting for you", and it is tried again at the next
+  daily run with no deferral refunded. The countdown and the question only run while someone is at the Mac (screen
+  unlocked, awake, recent input): it pauses while locked or asleep, so nobody comes back to find work closed unseen.
+- **Fail safe.** An invalid managed value (wrong type, a number that isn't a whole number, or out of range) turns enforcement off and locks it,
+  the opposite direction from the restrictive keys, because here the risky outcome is quitting apps. Turning it off,
+  or turning automatic updates off, ends a countdown in progress without quitting anything.
 
 ## Self Service
 
@@ -432,7 +480,7 @@ It reads two sources, both Apple's (see "What the tool trusts"):
 A newer version of the running major is an update. A newer major is shown as available,
 for information only.
 
-The row also links to Apple's What's new page for that macOS version and to Apple's security
+The row also links to Apple's What's New page for that macOS version and to Apple's security
 releases list: fixed `support.apple.com` URLs built into Patched, opened in the browser only
 on a click, with nothing fetched from them and nothing parsed.
 
@@ -508,7 +556,19 @@ code. A scheduled run that found nothing, or had to wait, is recorded too. `patc
   exchange. If the new app fails its checks afterwards, the old app is checked and
   put back.
 - **Backups.** The old version is kept in
-  `~/Library/Application Support/Patched/Updater/backups` until the next update.
+  `~/Library/Application Support/Patched/Updater/backups` until the next update, or
+  for less if the user chooses "Keep backups" for 30 days, 7 days or "Don't keep"
+  (Settings > Updates). The default deletes nothing extra. Deleting extra backups
+  (that setting or Delete Backups…) goes only through `FileSafety.removeTree`
+  within the backups folder, on folders directly under `backups/<bundle ID>/`; a
+  symlinked app folder is refused. Nothing is deleted while any journal cannot be read
+  or is not `finished` or `reverted`, and a folder a journal still names (`backupDir`,
+  `restoredFrom`) is kept unless that journal is `finished`. An app another Patched
+  run holds (its lock) is skipped, hidden `.partial-*` and `.superseded-*` entries
+  are never removed on their own, and an app's folder goes once it is empty.
+  Patched's own previous version (`backups/im.patched.app/previous-*`, which has no
+  journal and is never restored by Patched, only by hand) follows the same rules,
+  aged by its folder's modification time.
   `rollback` puts it back the same way. A same-version backup is set aside while an
   update is prepared and put back if the swap does not happen (also by `recover`).
 - **Journal.** A journal written before every step lets `recover` finish or undo
@@ -544,7 +604,7 @@ code. A scheduled run that found nothing, or had to wait, is recorded too. `patc
   app itself, under the same rule.
   Nothing Patched did not quit is ever reopened. Every *other* process (XPC services, daemons, bare tools,
   Sparkle's updater, anything inside a framework) blocks, even with `--quit`: the update is
-  refused with `helper_running`, naming it and its pid, and you quit it yourself. Rollback
+  refused with `helper_running`, naming it and its pid, and you quit it yourself. The one narrow exception to the quit-then-refuse order: a blocking helper that another app outside the bundle started (its parent is known, is not launchd and is not inside the bundle, such as Chrome's extension host inside Claude) outlives the app, so before anything is asked to quit the update is refused with `held_by_other_app`, naming the holding app, and nothing is quit or reopened. Rollback
   and recovery treat ignorable processes the same way; recovery never asks a nested app to
   quit, and rollback does so only under the same consent it needs to quit the app. The sweep
   runs before the download (nested apps are not yet asked to quit), again before the app is

@@ -160,7 +160,7 @@ private struct NoIndex: CaskIndexProviding { func index() async -> Result<CaskIn
         try expect(opener.nothingOpened, "opened with nothing announced")
         await runCheck(c)
         let session = NativeClientSession(navigation: ShellNavigation(destination: .updates), appUpdates: c, urlOpener: opener)
-        try expect(menuWords(session).contains("What's new in Patched 0.2.0"), "menu text: \(menuWords(session))")
+        try expect(menuWords(session).contains("What's New in Patched 0.2.0"), "menu text: \(menuWords(session))")
         _ = try paintView(NativeClientMenuView(session: session, openWindow: {}), width: 320, height: 420)
         _ = try paintView(AppUpdatesView(controller: c), width: 720, height: 300)
         try expect(opener.nothingOpened, "the check or painting opened something: \(opener.urls)")
@@ -174,7 +174,7 @@ private struct NoIndex: CaskIndexProviding { func index() async -> Result<CaskIn
         odd.urlOpener = opener
         odd.selfUpdateCheck = { newer("0.2.0/../x", page020) }
         await runCheck(odd)
-        try expect(!menuWords(NativeClientSession(navigation: ShellNavigation(destination: .updates), appUpdates: odd, urlOpener: opener)).contains("What's new"), "link for no news")
+        try expect(!menuWords(NativeClientSession(navigation: ShellNavigation(destination: .updates), appUpdates: odd, urlOpener: opener)).contains("What's New"), "link for no news")
     }
 
     check("self update: a release page that fails validation shows nothing and Download opens nothing") {
@@ -231,7 +231,12 @@ private struct NoIndex: CaskIndexProviding { func index() async -> Result<CaskIn
         let updates = try paintedText(AppUpdatesView(controller: c))
         try expect(updates.contains("Patched 0.2.0 is available") && updates.contains("Download"), "updates text: \(updates)")
         let apps = try paintedText(AppsListView(controller: c, revealer: FakeRevealer(), showUpdate: { _ in }))
-        try expect(apps.contains("Update to 0.2.0"), "applications text: \(apps)")
+        // The row's words come from the model; the painted check allows for text recognition reading the small
+        // accent-coloured "0" as "O" or "Update" as "Upaate", which it does on some renders.
+        try expect(c.applicationsRows.contains { $0.listStatus == "Update to 0.2.0" },
+                   "applications row: \(c.applicationsRows.map(\.listStatus))")
+        let ocrDigits = apps.replacingOccurrences(of: "O.", with: "0.").replacingOccurrences(of: ".O", with: ".0")
+        try expect(ocrDigits.contains("to 0.2.0"), "applications text: \(apps)")
         let plain = try paintedText(AppUpdatesView(controller: none))
         try expect(!plain.contains("Download") && !plain.contains("is available"), "banner without news: \(plain)")
         if let dir = ProcessInfo.processInfo.environment["PATCHED_SELFCHECK_PNG_DIR"] {

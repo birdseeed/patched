@@ -206,6 +206,22 @@ public struct UpdateInstaller: Sendable {
                                                 helpers: helpers.map { $0.description(inBundle: path) }))
     }
 
+    /// Refuses, quitting nothing, while another app holds a helper of the bundle open.
+    func refuseIfHeldByOtherApp(_ target: InstallTarget) throws {
+        let bundle = FileSafety.realPath(target.path) ?? target.path
+        let appPIDs = Set(runningApps.runningInstances(bundleID: target.facts.bundleID, path: target.path))
+        let held = BundleProcessScan.heldByAnotherApp(runningApps.bundleProcesses(path: target.path), bundle: bundle,
+                                                      appPIDs: appPIDs)
+        if !held.isEmpty { throw Self.heldRefusal(name: target.name, path: bundle, held) }
+    }
+
+    /// A helper that another app holds open (see `BundleProcess.isHeldByAnotherApp`). Nothing is quit for it.
+    static func heldRefusal(name: String, path: String, _ held: [BundleProcess]) -> InstallRefusal {
+        let first = held[0]
+        return .heldByOtherApp(HeldRefusalDetail.make(name: name, helper: first.description(inBundle: path),
+                                                      parentApp: first.parentAppName ?? "another app"))
+    }
+
     /// A cheap, read-only early hint that replacing `appPath` would need admin rights: the bundle itself is not
     /// ours or not writable by its owner, or the folder it sits in is not writable by the current user. It
     /// lstats two paths and never follows a symlink, walks the tree, writes or prompts. An install still runs
@@ -463,6 +479,10 @@ public struct UpdateInstaller: Sendable {
     func ensureNotRunning(_ target: InstallTarget, quit: Bool, allowHelpers: Bool = false, nested: NestedQuits? = nil,
                           journal: TransactionJournal? = nil, detectSelfInstall: Bool = false) async throws -> Bool {
         let running = runningApps.runningInstances(bundleID: target.facts.bundleID, path: target.path)
+        // A helper another app started (Chrome's extension host inside Claude) outlives the app, so quitting the app
+        // could never make the swap possible. Refuse first, before anything is asked to quit. When quitting is not
+        // allowed and the app is open, the plain "app is running" refusal stays as it was.
+        if !allowHelpers, quit || running.isEmpty { try refuseIfHeldByOtherApp(target) }
         if !running.isEmpty {
             guard quit else { throw InstallRefusal.appRunning("\(target.name) (pid \(running.map(String.init).joined(separator: ", ")))") }
             guard await runningApps.quit(bundleID: target.facts.bundleID, path: target.path, timeout: quitTimeout) else {
@@ -656,6 +676,7 @@ public struct UpdateInstaller: Sendable {
         }
         let lock = try begin(target)
         defer { withExtendedLifetime(lock) {} }
+        if !options.dryRun && options.quitIfRunning { try refuseIfHeldByOtherApp(target) }
         if !options.dryRun && !options.quitIfRunning {
             // Fail fast before downloading anything; checked again just before the swap.
             _ = try await ensureNotRunning(target, quit: false)
@@ -684,8 +705,8 @@ public struct UpdateInstaller: Sendable {
             }
             let artifact = try await download(offer, into: journal.downloadDir!, progress: progress)
             progress?(.verifying)
-            try SparkleSignature.check(publicKey: target.facts.sparklePublicEDKey, signature: offer.edSignature,
-                                       archivePath: artifact.path)
+            let matchedInstalledKey = try SparkleSignature.matchesInstalledKey(publicKey: target.facts.sparklePublicEDKey,
+                                                                               signature: offer.edSignature, archivePath: artifact.path)
             try Task.checkCancellation()
             let format = offer.format == .unknown ? ArtifactSniffer.format(of: artifact.path) : offer.format
             guard format == .zip || format == .dmg || offer.format != .unknown else {
@@ -693,6 +714,13 @@ public struct UpdateInstaller: Sendable {
             }
             let staged = try stageAndVerify(artifact: artifact.path, format: format, target: target, offer: offer,
                                             stagingDir: journal.stagingDir, mountPoint: journal.mountPoint)
+            if !matchedInstalledKey {
+                // Sparkle's key rotation: allowed only because `stageAndVerify` has just verified the new app's code
+                // signature pinned to the installed app's Team ID, and Gatekeeper; the download must then verify
+                // against the key the new app carries.
+                try SparkleSignature.checkRotatedKey(oldKey: target.facts.sparklePublicEDKey, newKey: staged.sparklePublicEDKey,
+                                                     signature: offer.edSignature, archivePath: artifact.path)
+            }
             try Task.checkCancellation()
             if options.dryRun {
                 let left = try engine.settle(&journal, then: nil)
@@ -964,6 +992,19 @@ public enum HelperRefusalDetail {
         "\(name) " + marker + helpers.joined(separator: "; ") + suffix
     }
 
+    /// One entry ("Contents/Foo.app/Contents/MacOS/Foo (pid 12)") as a plain name: the outermost `.app`, `.xpc` or
+    /// `.appex` name, else the executable's name, without extension, pid or path.
+    static func friendlyName(ofEntry entry: String) -> String {
+        var path = entry
+        if let pid = path.range(of: " (pid ", options: .backwards) { path = String(path[..<pid.lowerBound]) }
+        let parts = path.split(separator: "/").map(String.init)
+        let bundleExtensions = [".app", ".xpc", ".appex"]
+        let chosen = parts.first(where: { part in bundleExtensions.contains { part.lowercased().hasSuffix($0) } }) ?? parts.last ?? ""
+        var name = chosen
+        for ext in bundleExtensions where name.lowercased().hasSuffix(ext) { name.removeLast(ext.count) }
+        return name
+    }
+
     /// Friendly names of the helpers in a `helperRunning` detail: the outermost `.app`, `.xpc` or `.appex` name,
     /// else the executable's name, without extension, no pids or paths, in order and without repeats.
     public static func friendlyNames(in detail: String) -> [String] {
@@ -972,16 +1013,33 @@ public enum HelperRefusalDetail {
         if list.hasSuffix(suffix) { list.removeLast(suffix.count) }
         var names: [String] = []
         for entry in list.components(separatedBy: "; ") {
-            var path = entry
-            if let pid = path.range(of: " (pid ", options: .backwards) { path = String(path[..<pid.lowerBound]) }
-            let parts = path.split(separator: "/").map(String.init)
-            let bundleExtensions = [".app", ".xpc", ".appex"]
-            let chosen = parts.first(where: { part in bundleExtensions.contains { part.lowercased().hasSuffix($0) } }) ?? parts.last ?? ""
-            var name = chosen
-            for ext in bundleExtensions where name.lowercased().hasSuffix(ext) { name.removeLast(ext.count) }
+            let name = friendlyName(ofEntry: entry)
             if !name.isEmpty, !names.contains(name) { names.append(name) }
         }
         return names
+    }
+}
+
+
+/// The detail text of `InstallRefusal.heldByOtherApp`, built and read back in one place.
+public enum HeldRefusalDetail {
+    static let held = " is held by "
+    static let through = " through "
+
+    public static func make(name: String, helper: String, parentApp: String) -> String {
+        "\(name)" + held + "\(parentApp)" + through + "\(helper). Nothing was quit"
+    }
+
+    /// The helper's plain name and the holding app's name, read back from a detail.
+    public static func parse(_ detail: String) -> (helper: String, parentApp: String)? {
+        guard let heldRange = detail.range(of: held),
+              let throughRange = detail.range(of: through, range: heldRange.upperBound..<detail.endIndex) else { return nil }
+        let parent = String(detail[heldRange.upperBound..<throughRange.lowerBound])
+        var helper = String(detail[throughRange.upperBound...])
+        let tail = ". Nothing was quit"
+        if helper.hasSuffix(tail) { helper.removeLast(tail.count) }
+        let friendly = HelperRefusalDetail.friendlyName(ofEntry: helper)
+        return parent.isEmpty || friendly.isEmpty ? nil : (friendly, parent)
     }
 }
 

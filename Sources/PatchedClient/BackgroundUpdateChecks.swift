@@ -14,7 +14,9 @@ import UpdateInstaller
 // possibly set by an organisation). Only `runAutomaticIfDue()` below may install, and only when that setting
 // is on, the chosen time has come and no run has happened today. It calls the same `updateAll` as the Update
 // All button, in its narrower `automatic` form: no App Store, no installer packages, no admin, no Patched
-// itself, no hidden apps and no open apps. Then, only with the second opt-in "Also update Patched itself" in
+// itself, no hidden apps and no open apps. Only with the third opt-in, enforced updates for open apps (off by
+// default, see EnforcedUpdates.swift), is an open app it skipped asked about afterwards, and quit politely (never
+// forced) once the user says Update Now or a final countdown they saw runs out. Then, only with the second opt-in "Also update Patched itself" in
 // effect, `runAutomaticSelfUpdateIfOwed()` may install Patched's own release, once that run is over, when
 // nothing else is going on and this Mac has known that exact version for at least 24 hours. It uses the same
 // signed self-update path as a confirmed click. Nothing else in this file can install.
@@ -115,6 +117,8 @@ public enum LoginItemStatus: Equatable, Sendable {
     private let summaryNotifier: (any UpdateSummaryNotifying)?
     /// The macOS notification bookkeeping and the optional reminder. nil: macOS is never announced.
     private let macOSReminders: MacOSReminderSettings?
+    /// Enforced updates for open apps. nil, or off in the settings: open apps are skipped, never asked about or quit.
+    private let enforcement: EnforcedUpdates?
     private let calendar: Calendar
     private var automaticRetryToken: (any CancellableToken)?
     /// The day, and each reason already put in the history that day, so retries add nothing more.
@@ -122,6 +126,8 @@ public enum LoginItemStatus: Equatable, Sendable {
     private var timerToken: (any CancellableToken)?
     private var wakeToken: (any CancellableToken)?
     private var ownCheckInFlight = false
+    /// Re-arms the timer when the chosen time or an automatic setting changes, so the wake time follows the setting.
+    private var settingsObservers: [AnyCancellable] = []
     /// Set after a successful check until Patched's own release has been judged: whether to notify.
     private var pendingSelfSettle: Bool?
     /// Set when Patched was reopened by its own self-update: the first check runs even if the previous copy
@@ -138,10 +144,12 @@ public enum LoginItemStatus: Equatable, Sendable {
     public init(controller: AppUpdatesController, now: @escaping () -> Date, timer: any CheckTimerScheduling,
                 notifier: any UpdateNotifying, wake: any WakeEventSourcing, store: any BackgroundCheckStoring,
                 automatic: AutomaticUpdateSettings? = nil, summaryNotifier: (any UpdateSummaryNotifying)? = nil,
-                macOSReminders: MacOSReminderSettings? = nil, calendar: Calendar = .autoupdatingCurrent) {
+                macOSReminders: MacOSReminderSettings? = nil, enforcement: EnforcedUpdates? = nil,
+                calendar: Calendar = .autoupdatingCurrent) {
         self.controller = controller; self.now = now; self.timer = timer
         self.notifier = notifier; self.wake = wake; self.store = store
         self.automatic = automatic; self.summaryNotifier = summaryNotifier; self.macOSReminders = macOSReminders
+        self.enforcement = enforcement
         self.calendar = calendar
     }
 
@@ -158,14 +166,28 @@ public enum LoginItemStatus: Equatable, Sendable {
             self?.runAutomaticSelfUpdateIfOwed()
         }
         controller.onMacOSLookupFinished = { [weak self] in self?.settleMacOSWhenReady() }
-        controller.onSuccessfulCheckSettled = { [weak self] in self?.runAutomaticIfDue() }
+        controller.onSuccessfulCheckSettled = { [weak self] in
+            self?.runAutomaticIfDue()
+            // An open app waiting for its question is asked at the first check with someone there.
+            self?.enforcement?.considerPrompt()
+        }
         wakeToken = wake.observe { [weak self] in self?.woke() }
+        if let automatic {
+            func rearm() { Task { @MainActor [weak self] in self?.settingsChanged() } }
+            settingsObservers = [
+                automatic.$time.removeDuplicates().dropFirst().sink { _ in rearm() },
+                automatic.$isEnabled.removeDuplicates().dropFirst().sink { _ in rearm() },
+                automatic.$selfUpdatesChoice.removeDuplicates().dropFirst().sink { _ in rearm() },
+            ]
+        }
+        enforcement?.start()
         attempt(.launch)
     }
 
     public func stop() {
         started = false
         timerToken?.cancel(); timerToken = nil
+        settingsObservers = []
         wakeToken?.cancel(); wakeToken = nil
         controller.onCheckFinished = nil
         controller.onSelfLookupFinished = nil
@@ -173,6 +195,7 @@ public enum LoginItemStatus: Equatable, Sendable {
         controller.onSuccessfulCheckSettled = nil
         automaticRetryToken?.cancel(); automaticRetryToken = nil
         automaticSelfUpdateOwed = false; automaticRunGeneration = nil
+        enforcement?.stop()
         pendingSelfSettle = nil
         pendingMacOSSettle = nil
         // A check still running will finish unobserved; do not let its ownership outlive this run.
@@ -188,15 +211,49 @@ public enum LoginItemStatus: Equatable, Sendable {
 
     private func arm(after seconds: TimeInterval? = nil) {
         timerToken?.cancel()
-        let delay = seconds ?? max(1, min(Self.interval, Self.interval - (age() ?? Self.interval)))
+        var delay = seconds ?? max(1, min(Self.interval, Self.interval - (age() ?? Self.interval)))
+        // Also wake at the chosen time of today's automatic run, so it starts then rather than at the next 3-hourly check.
+        if seconds == nil, let untilDue = secondsUntilAutomaticTime() { delay = max(1, min(delay, untilDue)) }
         timerToken = timer.schedule(after: delay) { [weak self] in self?.evaluate() }
+    }
+
+    private func settingsChanged() {
+        guard started, !ownCheckInFlight, controller.phase == .idle else { return }
+        arm()
     }
 
     /// Wall-clock decision: check if 3 hours have passed since the last check, else wait for the rest.
     private func evaluate() {
         guard started else { return }
-        if let age = age(), age < Self.interval { arm(); return }
+        if let age = age(), age < Self.interval, !automaticCheckOwed() { arm(); return }
         attempt(.interval)
+    }
+
+    /// Today's chosen time, when automatic app or self updates are on and today's run has not happened yet.
+    private func pendingAutomaticTarget() -> Date? {
+        guard let automatic else { return nil }
+        automatic.refresh()
+        guard automatic.isEnabled || automatic.selfUpdatesEnabled,
+              automatic.lastRunDay != AutomaticUpdateSchedule.dayKey(now(), calendar: calendar) else { return nil }
+        return calendar.date(bySettingHour: automatic.time.hour, minute: automatic.time.minute, second: 0, of: now())
+    }
+
+    /// Seconds until today's chosen time (plus a second, so the run is due when the timer fires); nil when that time
+    /// has passed or nothing is pending.
+    private func secondsUntilAutomaticTime() -> TimeInterval? {
+        guard let target = pendingAutomaticTarget(), target > now() else { return nil }
+        return target.timeIntervalSince(now()) + 1
+    }
+
+    /// The chosen time has come (inside the run window), the run is pending, and no check has happened since that time:
+    /// a check is owed now even though 3 hours have not passed. After that one check it is no longer owed, so a failed or
+    /// deferred run never makes a tight loop.
+    private func automaticCheckOwed() -> Bool {
+        guard let target = pendingAutomaticTarget() else { return false }
+        let late = now().timeIntervalSince(target)
+        guard late >= 0, late <= AutomaticUpdateSchedule.window else { return false }
+        if let last = store.lastCheck, last >= target, last <= now() { return false }
+        return true
     }
 
     private func woke() {
@@ -207,7 +264,9 @@ public enum LoginItemStatus: Equatable, Sendable {
 
     private func attempt(_ origin: Origin) {
         guard started else { return }
-        if origin != .interval, !checkDespiteRecentCheck, let age = age(), age < Self.launchSkipWindow { arm(); return }
+        // A recent check is enough at launch or after a wait, unless today's automatic run is owed a check: a check
+        // that had to wait for an install at the chosen time must still happen, or the run slips by 3 hours.
+        if origin != .interval, !checkDespiteRecentCheck, !automaticCheckOwed(), let age = age(), age < Self.launchSkipWindow { arm(); return }
         // One check at a time: a check already running (ours or the user's) will re-arm the timer when it ends.
         guard !ownCheckInFlight, controller.phase == .idle else { return }
         // Never overlap an install, rollback or recovery; look again shortly.
@@ -285,8 +344,11 @@ public enum LoginItemStatus: Equatable, Sendable {
         automaticRunGeneration = controller.checkGeneration
         // Only "Also update Patched itself" is on: no app is installed, and Patched's own update follows at once.
         guard automatic.isEnabled else { automaticRunEnded(); return }
-        let notifier = summaryNotifier, controller = controller
-        let started = controller.updateAll(only: nil, askInWindow: false, automatic: true) { summary in
+        let notifier = summaryNotifier, controller = controller, enforcement = enforcement
+        // With enforced updates on, open apps are still skipped by the run itself; they are asked about once it is over.
+        let enforcing = enforcement != nil && automatic.enforcesOpenApps
+        let started = controller.updateAll(only: nil, askInWindow: false, automatic: true, enforceOpen: enforcing) { summary in
+            if enforcing { enforcement?.automaticRunFinished(openPaths: summary.openPaths) }
             // Quiet when nothing was installed, failed or skipped for being open.
             guard summary.updated + summary.failed + summary.skippedOpen > 0 else { return }
             // The run is recorded just before this is called, so the newest run is this one.
@@ -294,7 +356,10 @@ public enum LoginItemStatus: Equatable, Sendable {
             notifier?.notify(automaticSummary: summary, historyRunID: run)
         } afterRun: { [weak self] in self?.automaticRunEnded() }
         // Nothing to install: the run is already over.
-        if !started { automaticRunEnded() }
+        if !started {
+            if enforcing { enforcement?.automaticRunFinished(openPaths: []) }
+            automaticRunEnded()
+        }
     }
 
     // MARK: Patched itself (opt-in)
@@ -303,6 +368,7 @@ public enum LoginItemStatus: Equatable, Sendable {
     /// on) and nothing is working: Patched's own update may follow.
     private func automaticRunEnded() {
         guard started else { return }
+        enforcement?.considerPrompt()
         automaticSelfUpdateOwed = true
         runAutomaticSelfUpdateIfOwed()
     }
@@ -707,10 +773,12 @@ var runsFromAppBundle: Bool {
 extension UpdateCheckScheduler {
     /// The real timer, wake notification and stored state. Nothing is touched until `start()`.
     static func system(controller: AppUpdatesController, notifier: SystemUpdateNotifier,
-                       automatic: AutomaticUpdateSettings, macOSReminders: MacOSReminderSettings) -> UpdateCheckScheduler {
+                       automatic: AutomaticUpdateSettings, macOSReminders: MacOSReminderSettings,
+                       enforcement: EnforcedUpdates?) -> UpdateCheckScheduler {
         UpdateCheckScheduler(controller: controller, now: { Date() }, timer: SystemCheckTimer(),
                              notifier: notifier, wake: SystemWakeSource(), store: DefaultsCheckStore(),
-                             automatic: automatic, summaryNotifier: notifier, macOSReminders: macOSReminders)
+                             automatic: automatic, summaryNotifier: notifier, macOSReminders: macOSReminders,
+                             enforcement: enforcement)
     }
 }
 

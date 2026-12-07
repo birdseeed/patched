@@ -490,7 +490,7 @@ func advertised(_ apps: [InstalledApp], version: String = "2.0") -> Set<String> 
             let code = text.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }.joined(separator: "\n")
             if relative == "PatchedClient/BackgroundUpdateChecks.swift" {
                 let calls = code.components(separatedBy: "updateAll(").count - 1
-                try expect(calls == 1 && code.contains("updateAll(only: nil, askInWindow: false, automatic: true)"),
+                try expect(calls == 1 && code.contains("updateAll(only: nil, askInWindow: false, automatic: true, enforceOpen: enforcing)"),
                            "\(relative) must call updateAll once, in its automatic form: \(calls) calls")
                 let guarded = code.components(separatedBy: "private func runAutomaticIfDue()")
                 try expect(guarded.count == 2 && guarded[1].contains("guard started, let automatic, automaticRunWouldStart()")

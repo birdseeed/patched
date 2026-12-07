@@ -24,6 +24,11 @@ public enum PlainRefusalText {
             }
             let list = nameList(names)
             return String(localized: "\(app) is still running in the background (\(list)). Quit \(app) (check the menu bar too), or restart your Mac, then try again.")
+        case .heldByOtherApp(let detail):
+            guard let held = HeldRefusalDetail.parse(detail) else {
+                return String(localized: "\(app) is being used by another app. Quit that app, or restart your Mac, then try again.")
+            }
+            return String(localized: "Can't update \(app) while \(held.parentApp) is using it (\(held.helper)). Quit \(held.parentApp), or restart your Mac, then try again.")
         case .appRunning: return String(localized: "Quit \(app), then try again.")
         case .appWouldNotQuit: return String(localized: "\(app) didn't quit. Quit it yourself, then try again.")
         case .hashMismatch, .lengthMismatch, .edSignatureMissing, .edSignatureInvalid, .signatureInvalid, .notarisationRejected,

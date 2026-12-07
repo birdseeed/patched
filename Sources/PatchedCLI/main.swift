@@ -23,7 +23,8 @@ usage: patched check [--json] [--app <path>] [--explain <app path | bundle ID>]
          Installer packages, and the developer's own package for a few apps owned by the system
          (Google Chrome), open Apple's Installer, which asks for your password; only for one named app.
          --quit asks a running app to quit first (it is never force-killed). --dry-run verifies
-         everything into a staging folder, then stops and cleans up.
+         everything into a staging folder, then stops and cleans up. --all leaves major upgrades
+         (a new major version, which may need a new licence); name the app to install one.
        patched rollback <app path | bundle ID> [--quit]
          Puts back the newest backup and keeps the replaced version as the new backup.
        patched recover [--quit]
@@ -147,7 +148,9 @@ var runtimeLocations: InstallerLocations {
 
 let fetcher = URLSessionFetcher()
 @MainActor func makeChecker() -> UpdateChecker {
-    UpdateChecker(fetcher: fetcher, caskIndex: CaskIndexProvider(fetcher: fetcher, cacheDirectory: URL(fileURLWithPath: runtimeLocations.downloads).deletingLastPathComponent()), catalogue: loadCatalogue())
+    let cache = URL(fileURLWithPath: runtimeLocations.downloads).deletingLastPathComponent()
+    return UpdateChecker(fetcher: fetcher, caskIndex: CaskIndexProvider(fetcher: fetcher, cacheDirectory: cache), catalogue: loadCatalogue(),
+                         curated: CuratedCatalogueProvider(fetcher: fetcher, cacheDirectory: cache))
 }
 
 /// An app path, or a bundle ID looked up in the applications root (or /Applications and ~/Applications).
@@ -274,6 +277,11 @@ func describe(_ row: UpdateRow) -> String {
         guard outcome.installable else {
             return refusedRow(app, code: "not_installable",
                               message: "matched to a Homebrew cask by filename only; add a catalogue entry for \(app.bundleID ?? app.name) to enable updates")
+        }
+        // A major upgrade may need a new licence: only a command that names this one app installs it.
+        if scope == .all, let upgrade = outcome.majorUpgrade {
+            return refusedRow(app, code: upgrade.code,
+                              message: "\(upgrade.summary); run `patched update \(app.bundleID ?? app.path)` to install it on its own")
         }
         // Only from here on is an install attempted; the refusals above are reported but never reach history.
         attemptedPaths.insert(app.path)

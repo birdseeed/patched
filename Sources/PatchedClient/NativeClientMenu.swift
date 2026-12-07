@@ -272,6 +272,8 @@ public struct NativeClientMenuItem: Equatable, Identifiable, Sendable {
         case dismissPatchedFailure
         /// "Last run: ...": open History at that run. Installs nothing.
         case showHistory(runID: UUID)
+        /// "Show Update Question": brings the open apps question forward with keyboard focus. Answers nothing.
+        case showUpdateQuestion
     }
     public enum Kind: Equatable, Sendable { case text, command(Action), separator }
 
@@ -307,6 +309,10 @@ extension NativeClientSession {
         text("header", list.statusLine)
         if let cannot = list.cannotInstallNote { text("cannot-install", cannot) }
         if let note = list.note { text("note", note) }
+        // Only while the open apps question is on screen: the keyboard's way to it (the panel never takes focus itself).
+        if enforcedUpdates?.prompt != nil {
+            command("update-question", EnforcedUpdatePrompt.showQuestionTitle, .showUpdateQuestion)
+        }
         // The newest recorded run, from memory: opening the menu reads no files. Only when something failed or
         // the run waited and installed nothing; the rows already say which apps are waiting, and History has every run.
         if let run = updates.lastRun, run.hasFailures || run.outcome == .deferred {
@@ -320,7 +326,7 @@ extension NativeClientSession {
             if updates.canInstallSelfUpdate { command("self-update", String(localized: "Update Patched to \(own.version)…"), .updatePatched) }
             command("self-download", String(localized: "Download Patched \(own.version)"), .downloadPatched, enabled: !state.isBusy)
             if own.releaseNotesURL != nil, !state.isBusy, !state.isConfirming {
-                command("self-whats-new", String(localized: "What's new in Patched \(own.version)"), .whatsNewPatched)
+                command("self-whats-new", String(localized: "What's New in Patched \(own.version)"), .whatsNewPatched)
             }
             // The question itself is asked in an alert; progress and failures are shown here.
             if let status = state.text, !state.isConfirming { text("self-status", status) }
@@ -452,6 +458,7 @@ public struct NativeClientMenuView: View {
         case .whatsNewPatched: updates.openSelfUpdateReleaseNotes()
         case .dismissPatchedFailure: updates.cancelSelfUpdate()
         case .showHistory(let runID): if session.showHistory(runID: runID) { openWindow() }
+        case .showUpdateQuestion: session.showUpdateQuestion()
         }
     }
 
@@ -508,9 +515,9 @@ struct SelfUpdateLine: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) { label; Spacer(minLength: 8); buttons }
             if hasNotes, !state.isConfirming, !state.isBusy {
-                Button(action: whatsNew) { Text("What's new in Patched \(version)").font(.caption).foregroundStyle(BrandAccent.color) }
+                Button(action: whatsNew) { Text("What's New in Patched \(version)").font(.caption).foregroundStyle(BrandAccent.color) }
                     .buttonStyle(.plain)
-                    .accessibilityLabel(Text("What's new in Patched \(version)"))
+                    .accessibilityLabel(Text("What's New in Patched \(version)"))
             }
             if let status = state.text {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

@@ -2,6 +2,7 @@ import Foundation
 import SwiftUI
 import AppKit
 import PatchedShell
+import UpdateSources
 @_spi(Testing) import PatchedClient
 
 @MainActor private final class SettingsOpener: ExternalURLOpening {
@@ -66,6 +67,31 @@ import PatchedShell
         try expect(allowed != denied, "Notification state does not change the Settings screen")
         try expect(!session.appUpdates.hasChecked && session.appUpdates.phase != .checking, "Settings started a check")
     }
+    check("settings: Make open apps update sits under automatic updates, locks when managed and says when a value was ignored") {
+        let view = code(try source("Sources/PatchedClient/SettingsView.swift"))
+        for token in ["Text(\"Make open apps update\")", ".disabled(!automaticUpdates.canChangeOpenAppDeferrals)",
+                      "Text(\"Countdown before quitting\")", ".disabled(!automaticUpdates.canChangeOpenAppCountdown)",
+                      "lockedNote(automaticUpdates.openAppDeferralsLocked)", "lockedNote(automaticUpdates.openAppCountdownLocked)",
+                      "Button(\"Learn More…\") { openURL(Self.updatesFAQURL) }",
+                      "AutomaticUpdateSettings.openAppInvalidNote", "Self.openAppsDetailText"] {
+            try expect(view.contains(token), "Settings lacks \(token)")
+        }
+        let updatesBody = view.range(of: "private var updates: some View")!.lowerBound
+        let openAt = view.range(of: "Text(\"Make open apps update\")")!.lowerBound, macOSBody = view.range(of: "private var macOS: some View")!.lowerBound
+        try expect(updatesBody < openAt && openAt < macOSBody, "Make open apps update is not on the Updates page")
+        try expect(SettingsView.openAppsDetailText.hasPrefix("Open apps are skipped unless this is on."), "detail text: \(SettingsView.openAppsDetailText)")
+        // A managed value is locked, and an invalid one is reported and turns enforcement off.
+        struct Forced: ManagedPreferenceReading {
+            let forced: [String: Any]
+            func isForced(_ key: String) -> Bool { forced[key] != nil }
+            func forcedValue(forKey key: String) -> Any? { forced[key] }
+        }
+        let store = MemoryAutomaticUpdateStore(); store.enabled = true
+        let managed = AutomaticUpdateSettings(store: store, managed: ManagedPreferences(reader: Forced(forced: [AutomaticUpdateSettings.openAppDeferralsKey: 3])))
+        try expect(managed.openAppDeferralsLocked && !managed.canChangeOpenAppDeferrals && managed.openAppDeferrals == 3, "managed value not locked")
+        let ignored = AutomaticUpdateSettings(store: MemoryAutomaticUpdateStore(), managed: ManagedPreferences(reader: Forced(forced: [AutomaticUpdateSettings.openAppCountdownKey: "ten"])))
+        try expect(ignored.openAppValueIgnored && !ignored.enforcesOpenApps, "an invalid value was not reported")
+    }
     check("settings: the screen holds only Open at login, the schedule line, automatic updates, notifications and the version") {
         let view = code(try source("Sources/PatchedClient/SettingsView.swift"))
         for token in ["OpenAtLoginView(controller: openAtLogin)", "Self.scheduleText", "notifications.statusText",
@@ -82,7 +108,7 @@ import PatchedShell
         let timeAt = view.range(of: "DatePicker(")!.lowerBound
         try expect(automaticAt < selfAt && selfAt < timeAt, "The Patched-itself box is not between the automatic updates switch and the time")
         try expect(!SettingsView.automaticDetailText.contains("skips open apps, Patched itself"), "Detail text still says Patched itself is always skipped")
-        try expect(SettingsView.scheduleText == "Patched checks for updates when it opens and every 3 hours. It only installs updates on its own if you turn on automatic updates below.",
+        try expect(SettingsView.scheduleText == "Patched checks for updates when it opens and every 3 hours.",
                    "Schedule line changed")
         for stale in ["Toggle(\"Automatic", "Pause", "Network", "Diagnostics", "Save schedule", "Reload saved", "requestAuthorization"] {
             try expect(!view.contains(stale), "Settings still has \(stale)")

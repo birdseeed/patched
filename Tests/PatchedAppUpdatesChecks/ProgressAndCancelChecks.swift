@@ -35,6 +35,53 @@ private final class Flag: @unchecked Sendable {
                    "row: \(String(describing: row.result))")
     }
 
+    check("open app: a confirmed update says the app stays open until the download is ready, and history records only the real run") {
+        let installer = FakeInstaller()
+        let hold = Gate()
+        installer.updateHandler = { _, quit in
+            if !quit { throw InstallRefusal.appRunning("Alpha is running") }
+            installer.emit(.downloading(received: 1_500_000, expected: 48_000_000))
+            await hold.wait()
+            return AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", backupFolder: "/b")
+        }
+        let controller = makeController(outcomes: [outcome(app("Alpha"), .updateAvailable(offer("2.0")))], installer: installer)
+        let store = MemoryHistoryStore()
+        controller.history = store
+        controller.appIsRunning = { bundleID, appPath in bundleID == "com.example.alpha" && appPath == path }
+        await runCheck(controller)
+        await runOperation(controller) { controller.update(id: path) }
+        try expect(controller.pendingQuit != nil, "no quit question")
+        try expect(store.runs().isEmpty, "the unanswered question was recorded as a run: \(store.runs().map(\.summary))")
+        controller.confirmQuit()
+        try await waitFor("download progress") { controller.row(id: path)?.progress != nil }
+        let during = controller.row(id: path)
+        try expect(during?.quitNote == "Alpha stays open until the update is ready, then quits and reopens.", "note: \(String(describing: during?.quitNote))")
+        installer.emit(.installing)
+        try await waitFor("installing") { controller.row(id: path)?.progress == .installing }
+        try expect(controller.row(id: path)?.quitNote == nil, "note kept once installing")
+        hold.open()
+        await controller.waitUntilIdle()
+        try expect(controller.row(id: path)?.quitNote == nil && controller.row(id: path)?.quitsWhenReady == false, "note left on the row")
+        let runs = store.runs()
+        try expect(runs.count == 1 && runs[0].items.first?.result == .updated, "runs: \(runs.map(\.summary))")
+        // Not running: no note. Cancel on the question: no run either.
+        let quiet = makeController(outcomes: [outcome(app("Alpha"), .updateAvailable(offer("2.0")))], installer: FakeInstaller())
+        let quietStore = MemoryHistoryStore()
+        quiet.history = quietStore
+        let blocked = FakeInstaller()
+        blocked.updateHandler = { _, _ in throw InstallRefusal.appRunning("Alpha is running") }
+        let declined = makeController(outcomes: [outcome(app("Alpha"), .updateAvailable(offer("2.0")))], installer: blocked)
+        let declinedStore = MemoryHistoryStore()
+        declined.history = declinedStore
+        await runCheck(declined)
+        await runOperation(declined) { declined.update(id: path) }
+        declined.cancelQuit()
+        try expect(declinedStore.runs().isEmpty, "a declined question left a run")
+        await runCheck(quiet)
+        await runOperation(quiet) { quiet.update(id: path) }
+        try expect(quiet.row(id: path)?.quitNote == nil && quietStore.runs().count == 1, "an app that was not open: \(quietStore.runs().count)")
+    }
+
     check("progress: download bytes, verifying and installing reach the row, then clear; out-of-order steps are ignored") {
         let installer = FakeInstaller()
         let hold = Gate()

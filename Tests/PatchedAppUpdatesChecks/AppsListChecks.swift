@@ -243,6 +243,23 @@ private func noSourceOutcome(_ name: String, _ reason: NoSourceReason, id: Strin
             if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.redComponent < 0.8 { inked += 1 }
         } }
         try expect(inked > 40, "Check Now not drawn after a check (\(inked) dark pixels)")
+        // The check button matches the Updates screen's: same title as Updates, in the header's right-hand corner (above).
+        try expect(after.contains("Check Again") && !after.contains("Check Now"), "Applications check button title: \(after)")
+        // ...and in the same place as on Updates: the button's right-hand edge lands on the same column of pixels.
+        func rightEdge(_ data: Data) throws -> Int {
+            let rep = try NSBitmapImageRep(data: data).unwrap()
+            let scale = CGFloat(rep.pixelsWide) / 820
+            for x in stride(from: Int(819 * scale), through: Int(500 * scale), by: -1) {
+                for y in Int(18 * scale)..<Int(50 * scale) {
+                    if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.redComponent < 0.8 { return Int(CGFloat(x) / scale) }
+                }
+            }
+            return -1
+        }
+        let appsEdge = try rightEdge(paintView(AppsListView(controller: controller, revealer: revealer, showUpdate: { _ in }), width: 820, height: 560))
+        let updatesEdge = try rightEdge(paintView(AppUpdatesView(controller: controller), width: 820, height: 560))
+        try expect(appsEdge > 0 && abs(appsEdge - updatesEdge) <= 2,
+                   "Applications check button not where Updates has it (right edge \(appsEdge) vs \(updatesEdge))")
         let broken = Counter()
         let failing = makeController(outcomes: [outcome(app("Alpha"), .upToDate)], catalogue: { broken.value > 0 ? "/x/catalogue.json: not a JSON object" : nil })
         _ = broken.next()

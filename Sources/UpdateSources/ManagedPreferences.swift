@@ -59,6 +59,17 @@ public struct ManagedPreferences {
         return .value(value)
     }
 
+    /// A managed whole number inside `range`. Only a real integer is valid: a boolean, a fraction, a string such as
+    /// "3" or a number outside the range is invalid. The enforced-updates keys use it.
+    public func integer(_ key: String, in range: ClosedRange<Int>) -> ManagedSetting<Int> {
+        guard reader.isForced(key) else { return .notManaged }
+        guard let raw = reader.forcedValue(forKey: key), CFGetTypeID(raw as CFTypeRef) == CFNumberGetTypeID(),
+              !CFNumberIsFloatType((raw as CFTypeRef) as! CFNumber),
+              let number = raw as? NSNumber, let value = Int(exactly: number.int64Value),
+              range.contains(value) else { return .invalid }
+        return .value(value)
+    }
+
     /// A managed array that `parse` accepts. Anything that is not an array (a dictionary, a string, a number) is
     /// invalid, and so is an array `parse` rejects. The Self Service catalogue uses it.
     public func array<Value: Equatable & Sendable>(_ key: String, parse: ([Any]) -> Value?) -> ManagedSetting<Value> {

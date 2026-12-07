@@ -170,6 +170,12 @@ public struct AppsListView: View {
             if let notice = revealNotice {
                 Text(verbatim: notice).font(.callout).foregroundStyle(.secondary)
             }
+            if let report = controller.reportNotice {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(verbatim: report).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    Button("Dismiss") { controller.dismissReportNotice() }.buttonStyle(.link).font(.callout)
+                }
+            }
             HStack(spacing: 12) {
                 TextField("Search by name or bundle ID", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
                 Picker("Show", selection: Binding(get: { activeFilter }, set: { filter = $0 })) {
@@ -181,7 +187,7 @@ public struct AppsListView: View {
             Divider()
             if visible.isEmpty { emptyState } else { list }
         }
-        .padding(20)
+        .padding(MarginScrollView<EmptyView>.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         // When the Hidden segment goes away (the last hidden app was unhidden), forget it, so hiding another app
         // later does not jump back to Hidden unasked.
@@ -190,17 +196,31 @@ public struct AppsListView: View {
         }
     }
 
+    /// Laid out like the Updates screen's header: the summary first, then Cancel while checking, then the same
+    /// prominent check button with the same titles, width and right-hand inset, all on the summary's first baseline.
     private var header: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(verbatim: subtitle).font(.body).foregroundStyle(.secondary)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(verbatim: subtitle).font(.body.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            if controller.phase == .checking { ProgressView().controlSize(.small) }
-            let canCheck = Self.checkNowEnabled(controller)
-            Button(action: { controller.check() }) { Text("Check Now") }
-                .borderedButton(prominent: !controller.hasChecked)
-                .disabled(!canCheck)
+            if controller.phase == .checking {
+                ProgressView().controlSize(.small)
+                Button(action: { controller.cancelCheck() }) { Text("Cancel") }.borderedButton(prominent: false)
+            }
+            // Sized to the same column and inset by the same hidden "…" menu as on Updates, so the button sits in
+            // exactly the same place on both screens.
+            Button(action: { controller.check() }) {
+                ColumnButtonLabel(Text(Self.checkButtonTitle(controller)), column: UpdatesButtonColumn.trailing)
+            }
+                .borderedButton(prominent: true)
+                .disabled(!Self.checkNowEnabled(controller))
+            MoreActionsMenuSpacer().padding(.leading, 12 - 8)
         }
-        .frame(minHeight: 28)
+    }
+
+    /// The same titles as the Updates screen's check button.
+    private static func checkButtonTitle(_ controller: AppUpdatesController) -> LocalizedStringKey {
+        controller.phase == .checking ? "Checking…" : (controller.hasChecked ? "Check Again" : "Check for Updates")
     }
 
     @_spi(Testing) public static func checkNowEnabled(_ controller: AppUpdatesController) -> Bool {
@@ -232,7 +252,7 @@ public struct AppsListView: View {
     private var emptyDetail: LocalizedStringKey {
         if controller.applicationsRows.isEmpty {
             return controller.phase == .checking ? "Patched is looking through your applications."
-                : (controller.hasChecked ? "Nothing was found in the application folders." : "Choose Check Now to list your applications.")
+                : (controller.hasChecked ? "Nothing was found in the application folders." : "Choose Check for Updates to list your applications.")
         }
         return "Try a different search or filter."
     }
@@ -242,7 +262,7 @@ public struct AppsListView: View {
     }
 
     private var list: some View {
-        ScrollView {
+        MarginScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(visible) { row in
                     AppsListRowView(row: row, controller: controller, actions: actions, reveal: reveal)
@@ -281,7 +301,7 @@ private struct AppsListRowView: View {
                 .foregroundStyle(row.hasUpdateToShow || row.selfUpdateVersion != nil ? BrandAccent.color : Color.secondary)
                 .lineLimit(1).truncationMode(.tail).frame(maxWidth: 220, alignment: .trailing)
             Menu { menuItems } label: { Image(systemName: "ellipsis.circle").accessibilityLabel(Text("Actions for \(row.name)")) }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .moreActionsMenuStyle()
         }
         .padding(.vertical, 8)
         .contentShape(Rectangle())
@@ -297,6 +317,10 @@ private struct AppsListRowView: View {
         }
         if controller.canIgnore(row) { Button("Hide") { controller.ignore(id: row.id) } }
         if controller.canStopIgnoring(row) { Button("Unhide") { controller.stopIgnoring(id: row.id) } }
+        if controller.offersMissingAppReport(row) {
+            Divider()
+            Button("Report Missing App…") { controller.reportMissingApp(id: row.id) }.disabled(!controller.canReportMissingApp(row))
+        }
     }
 }
 
