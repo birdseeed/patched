@@ -243,6 +243,24 @@ private func noSourceOutcome(_ name: String, _ reason: NoSourceReason, id: Strin
             if let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.redComponent < 0.8 { inked += 1 }
         } }
         try expect(inked > 40, "Check Now not drawn after a check (\(inked) dark pixels)")
+        // The check button matches the Updates screen's: same title, same prominent style, same place.
+        try expect(after.contains("Check again") && !after.contains("Check Now"), "Applications check button title: \(after)")
+        @MainActor func prominentBox(_ png: Data) throws -> (minX: Int, maxX: Int, minY: Int, maxY: Int) {
+            let image = try NSBitmapImageRep(data: png).unwrap()
+            let k = CGFloat(image.pixelsWide) / 820
+            var box = (minX: Int.max, maxX: -1, minY: Int.max, maxY: -1)
+            for x in 0..<image.pixelsWide { for y in 0..<Int(70 * k) {
+                guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                let hi = max(c.redComponent, c.greenComponent, c.blueComponent), lo = min(c.redComponent, c.greenComponent, c.blueComponent)
+                if hi - lo > 0.35 { box = (min(box.minX, x), max(box.maxX, x), min(box.minY, y), max(box.maxY, y)) }
+            } }
+            return (Int(CGFloat(box.minX) / k), Int(CGFloat(box.maxX) / k), Int(CGFloat(box.minY) / k), Int(CGFloat(box.maxY) / k))
+        }
+        let appsBox = try prominentBox(paintView(AppsListView(controller: controller, revealer: revealer, showUpdate: { _ in }), width: 820, height: 560))
+        let updatesBox = try prominentBox(paintView(AppUpdatesView(controller: controller), width: 820, height: 560))
+        try expect(appsBox.maxX > 0 && updatesBox.maxX > 0, "no prominent check button drawn: apps \(appsBox), updates \(updatesBox)")
+        try expect(abs(appsBox.maxX - updatesBox.maxX) <= 2 && abs(appsBox.minY - updatesBox.minY) <= 3 && abs(appsBox.maxY - updatesBox.maxY) <= 3,
+                   "check buttons do not line up: apps \(appsBox), updates \(updatesBox)")
         let broken = Counter()
         let failing = makeController(outcomes: [outcome(app("Alpha"), .upToDate)], catalogue: { broken.value > 0 ? "/x/catalogue.json: not a JSON object" : nil })
         _ = broken.next()

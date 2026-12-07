@@ -190,17 +190,26 @@ public struct AppsListView: View {
         }
     }
 
+    /// Laid out like the Updates screen's header: the summary first, then Cancel while checking, then the same
+    /// prominent check button with the same titles, all on the summary's first baseline.
     private var header: some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(verbatim: subtitle).font(.body).foregroundStyle(.secondary)
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(verbatim: subtitle).font(.body.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
-            if controller.phase == .checking { ProgressView().controlSize(.small) }
-            let canCheck = Self.checkNowEnabled(controller)
-            Button(action: { controller.check() }) { Text("Check Now") }
-                .borderedButton(prominent: !controller.hasChecked)
-                .disabled(!canCheck)
+            if controller.phase == .checking {
+                ProgressView().controlSize(.small)
+                Button(action: { controller.cancelCheck() }) { Text("Cancel") }.borderedButton(prominent: false)
+            }
+            Button(action: { controller.check() }) { Text(Self.checkButtonTitle(controller)) }
+                .borderedButton(prominent: true)
+                .disabled(!Self.checkNowEnabled(controller))
         }
-        .frame(minHeight: 28)
+    }
+
+    /// The same titles as the Updates screen's check button.
+    private static func checkButtonTitle(_ controller: AppUpdatesController) -> LocalizedStringKey {
+        controller.phase == .checking ? "Checking…" : (controller.hasChecked ? "Check again" : "Check for Updates")
     }
 
     @_spi(Testing) public static func checkNowEnabled(_ controller: AppUpdatesController) -> Bool {
@@ -232,7 +241,7 @@ public struct AppsListView: View {
     private var emptyDetail: LocalizedStringKey {
         if controller.applicationsRows.isEmpty {
             return controller.phase == .checking ? "Patched is looking through your applications."
-                : (controller.hasChecked ? "Nothing was found in the application folders." : "Choose Check Now to list your applications.")
+                : (controller.hasChecked ? "Nothing was found in the application folders." : "Choose Check for Updates to list your applications.")
         }
         return "Try a different search or filter."
     }
