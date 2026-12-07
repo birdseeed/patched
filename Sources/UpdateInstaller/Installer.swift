@@ -684,8 +684,8 @@ public struct UpdateInstaller: Sendable {
             }
             let artifact = try await download(offer, into: journal.downloadDir!, progress: progress)
             progress?(.verifying)
-            try SparkleSignature.check(publicKey: target.facts.sparklePublicEDKey, signature: offer.edSignature,
-                                       archivePath: artifact.path)
+            let matchedInstalledKey = try SparkleSignature.matchesInstalledKey(publicKey: target.facts.sparklePublicEDKey,
+                                                                               signature: offer.edSignature, archivePath: artifact.path)
             try Task.checkCancellation()
             let format = offer.format == .unknown ? ArtifactSniffer.format(of: artifact.path) : offer.format
             guard format == .zip || format == .dmg || offer.format != .unknown else {
@@ -693,6 +693,13 @@ public struct UpdateInstaller: Sendable {
             }
             let staged = try stageAndVerify(artifact: artifact.path, format: format, target: target, offer: offer,
                                             stagingDir: journal.stagingDir, mountPoint: journal.mountPoint)
+            if !matchedInstalledKey {
+                // Sparkle's key rotation: allowed only because `stageAndVerify` has just verified the new app's code
+                // signature pinned to the installed app's Team ID, and Gatekeeper; the download must then verify
+                // against the key the new app carries.
+                try SparkleSignature.checkRotatedKey(oldKey: target.facts.sparklePublicEDKey, newKey: staged.sparklePublicEDKey,
+                                                     signature: offer.edSignature, archivePath: artifact.path)
+            }
             try Task.checkCancellation()
             if options.dryRun {
                 let left = try engine.settle(&journal, then: nil)

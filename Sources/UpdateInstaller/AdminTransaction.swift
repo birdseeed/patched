@@ -270,10 +270,15 @@ extension UpdateInstaller {
             try FileSafety.makeFreshPrivateDirectory(journal.downloadDir!)
             try makePrivilegedStaging(journal, target: target)
             let artifact = try await download(offer, into: journal.downloadDir!)
-            try SparkleSignature.check(publicKey: target.facts.sparklePublicEDKey, signature: offer.edSignature,
-                                       archivePath: artifact.path)
+            let matchedInstalledKey = try SparkleSignature.matchesInstalledKey(publicKey: target.facts.sparklePublicEDKey,
+                                                                               signature: offer.edSignature, archivePath: artifact.path)
             let staged = try stageAndVerify(artifact: artifact.path, format: offer.format, target: target, offer: offer,
                                             stagingDir: journal.stagingDir, mountPoint: journal.mountPoint)
+            if !matchedInstalledKey {
+                // Sparkle's key rotation, as in `update`: only after the Team ID pin and Gatekeeper passed.
+                try SparkleSignature.checkRotatedKey(oldKey: target.facts.sparklePublicEDKey, newKey: staged.sparklePublicEDKey,
+                                                     signature: offer.edSignature, archivePath: artifact.path)
+            }
             if options.dryRun {
                 let left = try engine.settle(&journal, then: nil)
                 if !left.isEmpty {

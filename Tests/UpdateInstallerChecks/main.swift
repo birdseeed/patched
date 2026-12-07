@@ -295,12 +295,13 @@ struct World {
     let downloader: FakeDownloader
     let archive: String
 }
-func world(format: ArtifactFormat = .zip, installedKey: String? = nil, newShort: String = "2.0", newBuild: String = "200",
+/// `newKey`: the SUPublicEDKey the new version carries; by default the installed one (`.some(nil)` for none).
+func world(format: ArtifactFormat = .zip, installedKey: String? = nil, newKey: String?? = .none, newShort: String = "2.0", newBuild: String = "200",
            newID: String = bundleID, newTeam: String = teamA, nestedApp: String? = nil) throws -> World {
     let box = try Sandbox()
     let target = try makeApp(at: box.apps + "/Example.app", short: "1.0", build: "100", edKey: installedKey)
     let source = box.fixtures + "/src"
-    try makeApp(at: source + "/Example.app", id: newID, short: newShort, build: newBuild, team: newTeam, edKey: installedKey)
+    try makeApp(at: source + "/Example.app", id: newID, short: newShort, build: newBuild, team: newTeam, edKey: newKey ?? installedKey)
     if let nestedApp {
         for bundle in [target, source + "/Example.app"] {
             try FileManager.default.createDirectory(atPath: bundle + "/" + nestedApp + "/Contents/MacOS", withIntermediateDirectories: true)
@@ -506,6 +507,43 @@ check("EdDSA: good signature installs, bad and missing are refused") {
     try expectClean(w.box); try expectEqual(try version(w.target), "1.0")
     let report = try await installer(w.box, downloader: w.downloader).update(appAt: w.target, offer: offer(url, ed: good))
     try expectEqual(report.status, .installed)
+}
+check("EdDSA key rotation: a new key is accepted only from the same team, carried by the new app, and matching the download") {
+    let oldKey = Curve25519.Signing.PrivateKey(), newKey = Curve25519.Signing.PrivateKey()
+    let oldPublic = oldKey.publicKey.rawRepresentation.base64EncodedString()
+    let newPublic = newKey.publicKey.rawRepresentation.base64EncodedString()
+    let url = "https://example.test/v2.zip"
+    // The developer rotated keys: the download is signed with the key the new app carries, same team.
+    let rotated = try world(installedKey: oldPublic, newKey: newPublic)
+    let rotatedSig = try newKey.signature(for: Data(contentsOf: URL(fileURLWithPath: rotated.archive))).base64EncodedString()
+    let report = try await installer(rotated.box, downloader: rotated.downloader).update(appAt: rotated.target, offer: offer(url, ed: rotatedSig))
+    try expectEqual(report.status, .installed); try expectEqual(try version(rotated.target), "2.0")
+    // Another team's app carrying the new key is refused, even though the signature matches that key.
+    let otherTeam = try world(installedKey: oldPublic, newKey: newPublic, newTeam: teamB)
+    let otherSig = try newKey.signature(for: Data(contentsOf: URL(fileURLWithPath: otherTeam.archive))).base64EncodedString()
+    do {
+        _ = try await installer(otherTeam.box, downloader: otherTeam.downloader).update(appAt: otherTeam.target, offer: offer(url, ed: otherSig))
+        try expect(false, "another team's rotated key was accepted")
+    } catch let refusal as InstallRefusal { try expect(refusal.code != "installed", "unexpected: \(refusal.code)") }
+    try expectClean(otherTeam.box); try expectEqual(try version(otherTeam.target), "1.0")
+    // Signed with a key the new app does not carry: refused.
+    let stray = try world(installedKey: oldPublic, newKey: newPublic)
+    let straySig = try Curve25519.Signing.PrivateKey().signature(for: Data(contentsOf: URL(fileURLWithPath: stray.archive))).base64EncodedString()
+    try await expectRefusal("ed_signature_invalid") { _ = try await installer(stray.box, downloader: stray.downloader).update(appAt: stray.target, offer: offer(url, ed: straySig)) }
+    try expectClean(stray.box); try expectEqual(try version(stray.target), "1.0")
+    // The new app drops its key: refused (Sparkle supports rotation, not removal).
+    let dropped = try world(installedKey: oldPublic, newKey: .some(nil))
+    let droppedSig = try newKey.signature(for: Data(contentsOf: URL(fileURLWithPath: dropped.archive))).base64EncodedString()
+    try await expectRefusal("ed_signature_invalid") { _ = try await installer(dropped.box, downloader: dropped.downloader).update(appAt: dropped.target, offer: offer(url, ed: droppedSig)) }
+    try expectClean(dropped.box); try expectEqual(try version(dropped.target), "1.0")
+    // The new app keeps the old key, and the download is not signed with it: plain refusal.
+    let same = try world(installedKey: oldPublic)
+    let sameSig = try newKey.signature(for: Data(contentsOf: URL(fileURLWithPath: same.archive))).base64EncodedString()
+    try await expectRefusal("ed_signature_invalid") { _ = try await installer(same.box, downloader: same.downloader).update(appAt: same.target, offer: offer(url, ed: sameSig)) }
+    try expectClean(same.box); try expectEqual(try version(same.target), "1.0")
+    // A missing or malformed signature is never a rotation.
+    let missing = try world(installedKey: oldPublic, newKey: newPublic)
+    try await expectRefusal("ed_signature_missing") { _ = try await installer(missing.box, downloader: missing.downloader).update(appAt: missing.target, offer: offer(url)) }
 }
 check("EdDSA: a malformed pinned key fails closed, no key skips the check") {
     let box = try Sandbox()
