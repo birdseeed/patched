@@ -13,9 +13,9 @@ public struct MissingAppReport: Equatable, Sendable {
 
     /// Lines of checker reasoning kept, and the longest line kept, so the issue URL stays well inside what GitHub
     /// and browsers accept.
-    static let maxTraceLines = 40
-    static let maxLineLength = 300
-    static let maxBodyLength = 6000
+    public static let maxTraceLines = 40
+    public static let maxLineLength = 300
+    public static let maxBodyLength = 6000
 
     /// The issue template in the repository that labels these reports.
     public static let templateName = "missing-app.md"
