@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 import PatchedShell
 
 private typealias AppsListState<Value> = State<Value>
@@ -142,6 +143,7 @@ public struct AppsListView: View {
     @AppsListState private var query = ""
     @AppsListState private var filter = AppsListFilter.all
     @AppsListState private var revealNotice: String?
+    @AppsListState private var exportNotice: String?
 
     public init(controller: AppUpdatesController, showUpdate: @escaping (String) -> Void) {
         self.controller = controller
@@ -183,6 +185,11 @@ public struct AppsListView: View {
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer(minLength: 0)
+                if let exportNotice { Text(verbatim: exportNotice).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+                Button(action: export) { Text("Export CSV…") }
+                    .buttonStyle(.bordered)
+                    .disabled(!Self.exportEnabled(controller))
+                    .help(Text("Saves every app Patched found, with available updates marked, as a CSV file where you choose"))
             }
             Divider()
             if visible.isEmpty { emptyState } else { list }
@@ -225,6 +232,32 @@ public struct AppsListView: View {
 
     @_spi(Testing) public static func checkNowEnabled(_ controller: AppUpdatesController) -> Bool {
         controller.canCheck && controller.phase == .idle && !controller.isWorking
+    }
+
+    /// Export needs a finished check: every app, whatever the search and segment.
+    @_spi(Testing) public static func exportEnabled(_ controller: AppUpdatesController) -> Bool {
+        controller.hasChecked && controller.phase != .checking && AppsListCSV.count(controller.rows) > 0
+    }
+
+    /// Runs only from the Export CSV… button: builds the CSV from every row, asks where to save it, and writes it there.
+    private func export() {
+        let rows = controller.rows
+        let count = AppsListCSV.count(rows)
+        // A byte order mark, so spreadsheet apps read non-ASCII app names as UTF-8.
+        let data = Data(("\u{FEFF}" + AppsListCSV.text(rows)).utf8)
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = AppsListCSV.fileName()
+        panel.canCreateDirectories = true
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                try data.write(to: url, options: .atomic)
+                exportNotice = count == 1 ? String(localized: "Exported 1 app") : String(localized: "Exported \(count) apps")
+            } catch {
+                exportNotice = String(localized: "Couldn't save the file: \(error.localizedDescription)")
+            }
+        }
     }
 
     private var subtitle: String {

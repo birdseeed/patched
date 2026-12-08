@@ -772,7 +772,7 @@ private func available(_ name: String, _ version: String = "2.0") -> AppCheckOut
         try expect(prompt(["Google Chrome"], left: 0, remaining: 59.2).countdownText == "1:00" && prompt(["A"], left: 0, remaining: 0.4).countdownText == "0:01",
                    "countdown rounds up")
         try expect(EnforcedUpdatePrompt.updateNowTitle == "Update Now", "update now")
-        for text in [prompt(["A"], left: 1).detail, prompt(["A", "B"], left: 0).detail, SettingsView.openAppsDetailText, SettingsView.automaticDetailText,
+        for text in [prompt(["A"], left: 1).detail, prompt(["A", "B"], left: 0).detail, SettingsView.openAppsDetailText, SettingsView.openAppsNeedAutomaticText, SettingsView.automaticDetailText,
                      AutomaticUpdateSettings.openAppInvalidNote, OpenAppEnforcement.deferralTitle(3), OpenAppEnforcement.countdownTitle(1)] {
             try expect(!text.contains("\u{2014}") && !text.contains("\u{2013}") && !text.contains(" - "), "a dash in \(text)")
         }

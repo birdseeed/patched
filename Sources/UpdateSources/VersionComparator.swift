@@ -28,6 +28,12 @@ public enum VersionComparator {
         result.append(run); return result
     }
     public static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        compare(lhs, rhs, orderPrerelease: true)
+    }
+
+    /// `orderPrerelease: false` keeps the plain Sparkle answer for dash suffixes (Electron's fallback for
+    /// versions that are not strict SemVer, such as "v1.2.3-beta.5", keeps treating them as equal).
+    static func compare(_ lhs: String, _ rhs: String, orderPrerelease: Bool) -> ComparisonResult {
         var a = split(lhs), b = split(rhs)
         func prefix(_ parts: [String]) -> Int { parts.prefix { kind($0) == .number || kind($0) == .period }.count }
         let ac = prefix(a), bc = prefix(b)
@@ -49,10 +55,45 @@ public enum VersionComparator {
                 return ka == .number ? .orderedDescending : .orderedAscending
             }
         }
-        if a.count == b.count { return .orderedSame }
+        if a.count == b.count { return orderPrerelease ? prereleaseOrder(lhs, rhs) : .orderedSame }
         let longerA = a.count > b.count
         let stringExtra = kind((longerA ? a : b)[n]) == .string
         return longerA != stringExtra ? .orderedDescending : .orderedAscending
+    }
+
+    /// Pre-release labels in release order, with their short forms. Only these are ordered; other channel
+    /// names (dev, canary, nightly, snapshot, insider) have no agreed place, so a pair that differs in label
+    /// and involves one of them stays equal.
+    private static let prereleaseRank: [String: Int] = ["alpha": 0, "a": 0, "beta": 1, "b": 1, "pre": 2, "preview": 2, "rc": 3]
+
+    /// `split` stops at the first dash, so "7.7.0-preview.5" and "7.7.0-rc.1" compare equal. When two versions are
+    /// equal that way and both carry a suffix after the dash, the suffixes are ordered as SemVer pre-release
+    /// identifiers, but only when both start with a ranked label: alpha (a) < beta (b) < pre/preview < rc, then
+    /// the rest SemVer-style. Numeric suffixes ("1.0-1" against "1.0-2", package revisions), hashes ("1.2-f3b0af8") and a
+    /// suffixed version against a bare one still compare equal, as before.
+    private static func prereleaseOrder(_ lhs: String, _ rhs: String) -> ComparisonResult {
+        guard let ld = lhs.firstIndex(of: "-"), let rd = rhs.firstIndex(of: "-") else { return .orderedSame }
+        let ls = lhs[lhs.index(after: ld)...].split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        let rs = rhs[rhs.index(after: rd)...].split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+        func numeric(_ s: String) -> Bool { !s.isEmpty && s.count <= 18 && s.allSatisfy { $0.isASCII && $0.isNumber } }
+        func plain(_ s: String) -> Bool { !s.isEmpty && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } }
+        guard let l0 = ls.first, let r0 = rs.first, ls.allSatisfy(plain), rs.allSatisfy(plain),
+              let lr = prereleaseRank[l0.lowercased()], let rr = prereleaseRank[r0.lowercased()] else { return .orderedSame }
+        if lr != rr { return lr < rr ? .orderedAscending : .orderedDescending }
+        for (x, y) in zip(ls.dropFirst(), rs.dropFirst()) {
+            switch (numeric(x), numeric(y)) {
+            case (true, true):
+                let a = UInt64(x)!, b = UInt64(y)!
+                if a != b { return a < b ? .orderedAscending : .orderedDescending }
+            case (true, false): return .orderedAscending
+            case (false, true): return .orderedDescending
+            case (false, false):
+                let a = x.lowercased(), b = y.lowercased()
+                if a != b { return a < b ? .orderedAscending : .orderedDescending }
+            }
+        }
+        if ls.count == rs.count { return .orderedSame }
+        return ls.count < rs.count ? .orderedAscending : .orderedDescending
     }
 
     public static func isNewer(_ candidate: String, than installed: String) -> Bool {
@@ -87,7 +128,7 @@ enum ElectronVersionComparator {
         }
     }
     static func compare(_ lhs: String, _ rhs: String) -> ComparisonResult {
-        guard let a = Version(lhs), let b = Version(rhs) else { return VersionComparator.compare(lhs, rhs) }
+        guard let a = Version(lhs), let b = Version(rhs) else { return VersionComparator.compare(lhs, rhs, orderPrerelease: false) }
         func numeric(_ x: String, _ y: String) -> ComparisonResult {
             if x.count != y.count { return x.count < y.count ? .orderedAscending : .orderedDescending }
             return x == y ? .orderedSame : (x < y ? .orderedAscending : .orderedDescending)
@@ -142,6 +183,12 @@ public enum SourceVersioning {
     /// installer refuses a staged build lower than an installed bare build counter on the same short.
     public static func bundleVersion(short: String?, build: String?, against offered: String, source: UpdateSource) -> String? {
         guard case .homebrewCask = source, let short, let build else { return short }
+        // Zoom style: short "7.2.5 (90525)", build "7.2.5.90525", cask "7.2.5.90525". The short carries the build
+        // number in brackets; when the build is exactly the short's version with that number appended, the build is
+        // the comparable version. Any other bracketed short keeps the short.
+        if let joined = bracketedBuild(short), let j = numericParts(joined), let b = numericParts(build), j == b {
+            return build
+        }
         guard let s = numericParts(short), let b = numericParts(build), let o = numericParts(offered) else { return short }
         // Microsoft Office style: short "16.115.1" or "16.115", build "16.115.26111533", cask "16.115.26110837".
         // Build and offer have the same shape, differ at most in a date-like last component of 8+ digits, and
@@ -167,6 +214,17 @@ public enum SourceVersioning {
         if b == o { return build }
         guard o.count >= s.count + 2, b.count >= o.count else { return short }
         return build
+    }
+
+    /// "7.2.5 (90525)" -> "7.2.5.90525": an all-numeric dotted version followed by a bracketed number. nil otherwise.
+    private static func bracketedBuild(_ short: String) -> String? {
+        let trimmed = short.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasSuffix(")"), let open = trimmed.lastIndex(of: "(") else { return nil }
+        let base = trimmed[..<open].trimmingCharacters(in: .whitespaces)
+        let number = trimmed[trimmed.index(after: open)..<trimmed.index(before: trimmed.endIndex)]
+        guard !base.isEmpty, !number.isEmpty, number.allSatisfy({ $0.isASCII && $0.isNumber }),
+              numericParts(base) != nil else { return nil }
+        return base + "." + number
     }
 
     /// The digits of an all-numeric dotted version with the dots removed, leading zeroes kept. nil otherwise.
@@ -258,5 +316,18 @@ public enum SourceVersioning {
             guard let build, VersionComparator.compare(build, offered) == .orderedSame else { return false }
         }
         return true
+    }
+}
+
+/// Some bundles (Bose Updater) carry no CFBundleShortVersionString or CFBundleVersion, only a legacy
+/// CFBundleGetInfoString such as "7.1.13.5404+f3b0af8, © Bose Corporation 2026". Used only when both keys are
+/// missing: the leading all-numeric dotted version with at least two components, or nil.
+public enum InfoPlistVersion {
+    public static func fromGetInfoString(_ text: String?) -> String? {
+        guard let text else { return nil }
+        let head = text.trimmingCharacters(in: .whitespaces).prefix(while: { ($0.isASCII && $0.isNumber) || $0 == "." })
+        let parts = head.split(separator: ".", omittingEmptySubsequences: false)
+        guard parts.count >= 2, parts.count <= 8, parts.allSatisfy({ !$0.isEmpty && $0.count <= 12 }) else { return nil }
+        return String(head)
     }
 }

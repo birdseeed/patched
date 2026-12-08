@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "serial": 1,
+  "serial": 2,
   "expires": "2027-06-30T00:00:00Z",
   "apps": [
     {
@@ -51,6 +51,61 @@
     {
       "bundleID": "com.garmin.MapManager",
       "note": "Installed and updated with Garmin BaseCamp; the BaseCamp cask's version is not MapManager's",
+      "noSource": true
+    },
+    {
+      "bundleID": "nl.ultimaker.cura_UltiMaker_Cura",
+      "note": "UltiMaker Cura; the cask index did not match its bundle ID",
+      "source": { "homebrewCask": "ultimaker-cura" }
+    },
+    {
+      "bundleID": "com.wacom.WacomCenter",
+      "note": "Wacom Center, from the Wacom Tablet driver package (installer package)",
+      "source": { "homebrewCask": "wacom-tablet" }
+    },
+    {
+      "bundleID": "com.wacom.Wacom-Display-Settings",
+      "note": "Installed and updated with the Wacom Tablet driver (Wacom Center's row)",
+      "noSource": true
+    },
+    {
+      "bundleID": "com.wacom.RemoveWacomTablet",
+      "note": "Installed and updated with the Wacom Tablet driver (Wacom Center's row)",
+      "noSource": true
+    },
+    {
+      "bundleID": "com.datacolor.spyder5mqa",
+      "note": "Installed and updated with Datacolor Spyder5Elite",
+      "noSource": true
+    },
+    {
+      "bundleID": "com.datacolor.spyder5utility",
+      "note": "Installed and updated with Datacolor Spyder5Elite",
+      "noSource": true
+    },
+    {
+      "bundleID": "com.adobe.ACCC.Uninstaller",
+      "note": "Installed and updated with Adobe Creative Cloud",
+      "noSource": true
+    },
+    {
+      "bundleID": "com.adobe.cc.Adobe-Creative-Cloud-Diagnostics",
+      "note": "Installed and updated with Adobe Creative Cloud",
+      "noSource": true
+    },
+    {
+      "bundleID": "com.google.drivefs.shortcuts.docs",
+      "note": "Google Docs shortcut, installed and updated with Google Drive",
+      "noSource": true
+    },
+    {
+      "bundleID": "com.google.drivefs.shortcuts.sheets",
+      "note": "Google Sheets shortcut, installed and updated with Google Drive",
+      "noSource": true
+    },
+    {
+      "bundleID": "com.google.drivefs.shortcuts.slides",
+      "note": "Google Slides shortcut, installed and updated with Google Drive",
       "noSource": true
     }
   ]

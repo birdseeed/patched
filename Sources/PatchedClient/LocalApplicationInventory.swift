@@ -1,5 +1,6 @@
 import Foundation
 import Darwin
+import UpdateSources
 
 /// An explicit, bounded observation of local directories and untrusted plist claims.
 public actor LocalApplicationInventory {
@@ -400,6 +401,9 @@ private struct InventoryScan {
             }
             let preferred = field("CFBundleDisplayName"), name = field("CFBundleName")
             identifier = field("CFBundleIdentifier"); version = field("CFBundleShortVersionString"); build = field("CFBundleVersion")
+            if version == nil, build == nil, dictionary["CFBundleShortVersionString"] == nil, dictionary["CFBundleVersion"] == nil {
+                version = InfoPlistVersion.fromGetInfoString(field("CFBundleGetInfoString"))
+            }
             display = preferred ?? name ?? display
             edKey = dictionary["SUPublicEDKey"] == nil ? nil : (dictionary["SUPublicEDKey"] as? String ?? "")
             switch dictionary["LSBackgroundOnly"] {

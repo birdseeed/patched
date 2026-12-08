@@ -62,6 +62,17 @@ check("version comparator table") {
         ("26.1029.70936", "26.1027.61615", .orderedDescending), ("1.0-1", "1.0-2", .orderedSame),
         ("1", "a", .orderedDescending), ("100000000000000000000", "99999999999999999999", .orderedSame),
         ("4215", "4216", .orderedAscending), ("", "", .orderedSame), ("1.0", "", .orderedDescending),
+        // Pre-release suffixes with known labels are ordered the SemVer way (PowerShell preview to rc).
+        ("7.7.0-preview.5", "7.7.0-rc.1", .orderedAscending), ("1.0-beta.2", "1.0-beta.10", .orderedAscending),
+        ("1.0-beta", "1.0-rc", .orderedAscending), ("1.0-rc.1", "1.0-rc.1", .orderedSame), ("1.0-RC.1", "1.0-rc.1", .orderedSame),
+        ("1.0-beta", "1.0-beta.1", .orderedAscending), ("1.0-alpha.beta", "1.0-alpha.1", .orderedDescending),
+        ("7.6.0-preview.5", "7.7.0-preview.1", .orderedAscending),
+        // Anything else after the dash still compares equal: hashes, package revisions, a label against a hash.
+        ("1.0-f3b0af8", "1.0-a1b2c3d", .orderedSame), ("1.0-rc.1", "1.0-f3b0af8", .orderedSame), ("1.0-rc_1", "1.0-rc.2", .orderedSame),
+        // Labels rank by meaning, short forms included; unranked channel names against another label stay equal.
+        ("1.0-b.2", "1.0-beta.1", .orderedDescending), ("1.0-a.3", "1.0-beta.1", .orderedAscending), ("1.0-pre.2", "1.0-preview.1", .orderedDescending),
+        ("1.0-snapshot", "1.0-rc.1", .orderedSame), ("1.0-nightly", "1.0-beta", .orderedSame), ("1.0-dev.2", "1.0-dev.1", .orderedSame),
+        ("1.0-insider", "1.0-beta", .orderedSame), ("1.0-rc.1", "1.0", .orderedSame),
     ]
     for (a, b, expected) in table {
         try expectEqual(VersionComparator.compare(a, b), expected, "compare(\(a), \(b))")

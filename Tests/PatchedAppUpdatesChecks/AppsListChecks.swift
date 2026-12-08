@@ -228,6 +228,47 @@ private func noSourceOutcome(_ name: String, _ reason: NoSourceReason, id: Strin
         try expect(controller.updateAllInvocations == 0 && controller.phase == .idle, "Update All or a check started")
     }
 
+    check("apps list: Export CSV lists every app found, with updates marked, and only after a check") {
+        let empty = makeController(outcomes: [outcome(app("Alpha"), .upToDate)])
+        try expect(!AppsListView.exportEnabled(empty), "export offered before any check")
+        let controller = await mixedController()
+        try expect(AppsListView.exportEnabled(controller), "export not offered after a check")
+        let lines = AppsListCSV.text(controller.rows).components(separatedBy: "\r\n").filter { !$0.isEmpty }
+        try expect(lines.first == AppsListCSV.header.joined(separator: ","), "header: \(lines.first ?? "")")
+        try expect(lines.count == controller.rows.count + 1 && AppsListCSV.count(controller.rows) == controller.rows.count,
+                   "not every app exported: \(lines.count - 1) of \(controller.rows.count)")
+        let names = lines.dropFirst().map { String($0.prefix { $0 != "," }) }
+        try expect(names == ["Alpha", "Bravo", "Brew", "Feedless", "Patched", "Store", "Unlisted", "Zulu"], "order: \(names)")
+        // Splits on commas outside quotes, as a spreadsheet reads the line (status texts can hold commas).
+        func cells(_ text: String) -> [String] {
+            var out: [String] = [], current = "", quoted = false
+            var chars = Array(text)[...]
+            while let c = chars.popFirst() {
+                if c == "\"" {
+                    if quoted, chars.first == "\"" { current.append("\""); chars.removeFirst() } else { quoted.toggle() }
+                } else if c == ",", !quoted { out.append(current); current = "" } else { current.append(c) }
+            }
+            out.append(current)
+            return out
+        }
+        for found in lines { try expect(cells(found).count == AppsListCSV.header.count, "wrong cell count: \(found)") }
+        func line(_ name: String) throws -> [String] {
+            guard let found = lines.first(where: { $0.hasPrefix(name + ",") }) else { throw CheckFailure(description: "no line for \(name)") }
+            return cells(found)
+        }
+        let bravo = try line("Bravo"), zulu = try line("Zulu"), brew = try line("Brew"), store = try line("Store")
+        try expect(bravo[1] == "com.vendor.Special" && bravo[3] == "2.0" && bravo[4] == "Yes", "Bravo: \(bravo)")
+        try expect(zulu[3] == "" && zulu[4] == "No" && zulu[5] == "Up to date", "Zulu: \(zulu)")
+        try expect(brew[4] == "Yes" && brew.contains("low") && brew.contains("Homebrew (unconfirmed)"), "Brew: \(brew)")
+        try expect(store[4] == "Yes" && store[6] == "App Store" && store[5] == controller.rows.first { $0.name == "Store" }?.statusText, "Store: \(store)")
+        try expect(AppsListCSV.fileName(at: Date(timeIntervalSince1970: 1_765_000_000), calendar: Calendar(identifier: .gregorian))
+                   .hasPrefix("Patched apps 2025-12-"), "file name: \(AppsListCSV.fileName())")
+        let view = try String(contentsOfFile: sourcesRoot() + "/PatchedClient/AppsListView.swift", encoding: .utf8)
+        for token in ["Text(\"Export CSV…\")", ".disabled(!Self.exportEnabled(controller))", "AppsListCSV.text(rows)", "let rows = controller.rows",
+                      "panel.allowedContentTypes = [.commaSeparatedText]"] {
+            try expect(view.contains(token), "Applications list lacks \(token)")
+        }
+    }
     check("apps list: Check Now stays after a check, and a catalogue failure is explained") {
         let controller = await mixedController()
         let revealer = FakeRevealer()

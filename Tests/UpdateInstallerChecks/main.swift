@@ -2106,6 +2106,44 @@ check("OneDrive-style versions: build is the cask version with different dots (s
     }
     try expectEqual(SourceVersioning.bundleVersion(short: "26.198.1011", build: "26198.1011.0006", against: "26.198.1011.0006", source: cask), "26.198.1011.0006")
 }
+check("Bose-style bundles: no version keys, the version is read from CFBundleGetInfoString") {
+    try expectEqual(InfoPlistVersion.fromGetInfoString("7.1.13.5404+f3b0af8, © Bose Corporation 2026. All rights reserved."), "7.1.13.5404")
+    try expectEqual(InfoPlistVersion.fromGetInfoString("  2.4, Copyright Example"), "2.4")
+    for bad in [nil, "", "Copyright 2026 Example", "7", "7.", ".7.1", "7..1", "v7.1"] as [String?] {
+        try expectEqual(InfoPlistVersion.fromGetInfoString(bad), nil)
+    }
+    let dir = NSTemporaryDirectory() + "patched-getinfo-\(UUID().uuidString)"
+    defer { try? FileManager.default.removeItem(atPath: dir) }
+    // Only when both version keys are missing.
+    let bare = try makeApp(at: dir + "/Bare.app", short: nil, build: nil)
+    var plist = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: bare + "/Contents/Info.plist")), format: nil) as! [String: Any]
+    plist["CFBundleGetInfoString"] = "7.1.13.5404+f3b0af8, © Example 2026"
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: URL(fileURLWithPath: bare + "/Contents/Info.plist"))
+    try expectEqual(try BundleFacts.read(bundleAt: bare).shortVersion, "7.1.13.5404")
+    try expectEqual(try BundleFacts.read(bundleAt: bare).build, nil)
+    let built = try makeApp(at: dir + "/Built.app", short: nil, build: "42")
+    var plist2 = try PropertyListSerialization.propertyList(from: Data(contentsOf: URL(fileURLWithPath: built + "/Contents/Info.plist")), format: nil) as! [String: Any]
+    plist2["CFBundleGetInfoString"] = "9.9.9, Example"
+    try PropertyListSerialization.data(fromPropertyList: plist2, format: .xml, options: 0).write(to: URL(fileURLWithPath: built + "/Contents/Info.plist"))
+    try expectEqual(try BundleFacts.read(bundleAt: built).shortVersion, nil)
+}
+check("Zoom-style versions: short has the build in brackets, build is the cask version") {
+    let cask = UpdateSource.homebrewCask(token: "zoom")
+    // Same version: not an update (was offered 7.2.5 (90525) -> 7.2.5.90525).
+    try expectEqual(SourceVersioning.isNewer(candidateShort: "7.2.5.90525", candidateBuild: nil, installedShort: "7.2.5 (90525)",
+                                             installedBuild: "7.2.5.90525", source: cask), .success(false))
+    // A newer cask version is still offered.
+    try expectEqual(SourceVersioning.isNewer(candidateShort: "7.2.6.91000", candidateBuild: nil, installedShort: "7.2.5 (90525)",
+                                             installedBuild: "7.2.5.90525", source: cask), .success(true))
+    // The downloaded newer app matches its offer.
+    let offer = UpdateOffer(displayVersion: "7.2.6.91000", downloadURL: URL(string: "https://example.test/z.pkg")!, format: .pkg, source: cask)
+    try expect(SourceVersioning.matchesOffer(offer, short: "7.2.6 (91000)", build: "7.2.6.91000"), "downloaded Zoom should match its offer")
+    // A build that is not the bracketed version keeps the short.
+    try expectEqual(SourceVersioning.bundleVersion(short: "7.2.5 (90525)", build: "7.2.5.90526", against: "7.2.5.90525", source: cask), "7.2.5 (90525)")
+    // Other sources are unaffected.
+    try expectEqual(SourceVersioning.bundleVersion(short: "7.2.5 (90525)", build: "7.2.5.90525", against: "7.2.5.90525",
+                                                   source: .sparkle(feed: URL(string: "https://example.test/a.xml")!)), "7.2.5 (90525)")
+}
 check("CCleaner-style versions: cask is the short version with the build number appended") {
     let cask = UpdateSource.homebrewCask(token: "ccleaner")
     func facts(_ short: String, _ build: String) -> BundleFacts { BundleFacts(bundleID: bundleID, shortVersion: short, build: build, sparklePublicEDKey: nil) }

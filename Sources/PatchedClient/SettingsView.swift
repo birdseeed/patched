@@ -52,6 +52,8 @@ public struct SettingsView: View {
     public static let automaticDetailText = String(localized: "Once a day, Patched installs updates it can make without admin rights. You can roll back any app update.")
     /// Under "Make open apps update".
     public static let openAppsDetailText = String(localized: "Open apps are skipped unless this is on. Then Patched asks you to quit them, updates them and reopens them. It never force quits.")
+    /// Under "Make open apps update" while automatic updates are off, so the greyed out pickers say why.
+    public static let openAppsNeedAutomaticText = String(localized: "Turn on Install updates automatically to use these settings. They only apply when Patched updates apps automatically.")
     @ObservedObject private var automaticUpdates: AutomaticUpdateSettings
     @Environment(\.openURL) private var openURL
     @ObservedObject private var openAtLogin: OpenAtLoginController
@@ -207,6 +209,11 @@ public struct SettingsView: View {
                 } label: { Text("Make open apps update") }
                 .disabled(!automaticUpdates.canChangeOpenAppDeferrals)
                 lockedNote(automaticUpdates.openAppDeferralsLocked)
+                // A disabled picker gives no reason by itself; say why when it is automatic updates being off.
+                if !automaticUpdates.isEnabled && !automaticUpdates.openAppDeferralsLocked {
+                    Text(verbatim: Self.openAppsNeedAutomaticText).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Picker(selection: Binding(get: { automaticUpdates.openAppCountdownMinutes },
                                           set: { automaticUpdates.setOpenAppCountdownMinutes($0) })) {
                     ForEach(Self.choices(OpenAppEnforcement.countdownChoices, including: automaticUpdates.openAppCountdownMinutes), id: \.self) { value in

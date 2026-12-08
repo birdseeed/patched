@@ -53,8 +53,8 @@ Create a local release archive, checksum and signature with:
 
 ```sh
 /bin/bash scripts/release.sh
-(cd dist && shasum -a 256 -c Patched-0.6.0.zip.sha256)
-(cd dist && shasum -a 256 -c Patched-0.6.0.dmg.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.1.zip.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.1.dmg.sha256)
 ```
 
 This produces `dist/Patched-<version>.zip`, `.zip.sha256` and `.zip.sig`, and a
@@ -190,3 +190,51 @@ format, volume name, exactly `Patched.app` and an `Applications` link to
 and a refused release leaves no image behind. The owner's real
 Keychain item is never read. Verification never uses notarisation
 credentials or installs the app or a real LaunchAgent.
+
+## Release checklist
+
+Work through these in order for every release. `X` is the new version, for
+example `0.6.1`.
+
+1. **Bump the version.** Set `VERSION` to `X` and update the version in the
+   `dist/Patched-X.*` paths in this README. Commit on a `release/X` branch.
+2. **Sign the catalogue, if it changed.** If `catalogue/catalogue.json` changed
+   since the last release, bump its `serial` (and `expires` if it is close), then
+   run `/bin/bash scripts/sign-catalogue.sh` and commit `catalogue.json` and
+   `catalogue.json.sig` together. Patched never accepts a lower serial.
+3. **Verify.** Run `./scripts/verify.sh` and get it green. Run it on its own, not
+   alongside another verify: parallel runs cause false Vision failures.
+4. **Build, sign and notarise:**
+
+   ```sh
+   SIGNING_IDENTITY="Developer ID Application: Andrew Bridson (Y9352JY7U8)" \
+   RELEASE_TEAM_ID=Y9352JY7U8 NOTARY_PROFILE=patched-notary \
+   /bin/bash scripts/release.sh
+   ```
+
+   This writes `dist/Patched-X.zip`, `.zip.sha256`, `.zip.sig`, `.dmg` and
+   `.dmg.sha256`. Check them with `shasum -a 256 -c` as shown above.
+5. **Merge `release/X` into `main`** in this repository.
+6. **Export to the public repository.** Clone `birdseeed/patched` fresh, then
+   run `scripts/export-public.sh <release commit> <dest-dir>` from this
+   repository and copy the exported tree over the clone. The export needs the
+   gitignored `scripts/scan-internal.local`; add any new, deliberate public
+   strings to `scripts/scan-internal.allow`. Commit as `Release X: <summary>`
+   and push to `main`.
+7. **GitHub release.** Create `vX` on `birdseeed/patched` with all five `dist`
+   assets and the release notes, and mark it as latest.
+8. **Homebrew.** In `birdseeed/homebrew-patched`, set `version` and `sha256`
+   (of the `.dmg`) in `Casks/patched.rb`, then commit and push.
+9. **Update patched.im.** The site source is the private website repository. Follow the
+   "Releasing a new Patched version" steps in its `AGENTS.md`: version, release
+   notes, features copy, download URL in `worker/index.mjs`, disk image size and
+   sitemap dates. Run `npm test` and `python3 -m unittest scripts.test_closure`,
+   then open a PR to `main`. Merging it deploys through Cloudflare Workers Builds
+   (`patched-im-website`). After the deploy, run `npm run indexnow`.
+10. **Check it is live:**
+    - `https://github.com/birdseeed/patched/releases/latest` points at `vX`.
+    - The raw `catalogue/catalogue.json` and `.sig` on the public `main` match
+      the signed copies.
+    - `brew info --cask birdseeed/patched/patched` shows `X`.
+    - `https://patched.im` shows `X`, and `https://patched.im/download` redirects
+      to the `vX` disk image and returns 200.

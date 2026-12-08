@@ -97,7 +97,10 @@ public struct BundleFacts: Sendable, Equatable {
             let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
         }
-        return BundleFacts(bundleID: id, shortVersion: text("CFBundleShortVersionString"), build: text("CFBundleVersion"),
+        let short = text("CFBundleShortVersionString"), build = text("CFBundleVersion")
+        // The same fallback the inventory uses, so an app read that way can be matched and checked when installed.
+        let shortOrInfo = short ?? (build == nil ? InfoPlistVersion.fromGetInfoString(text("CFBundleGetInfoString")) : nil)
+        return BundleFacts(bundleID: id, shortVersion: shortOrInfo, build: build,
                            sparklePublicEDKey: plist["SUPublicEDKey"] == nil ? nil : (plist["SUPublicEDKey"] as? String ?? ""))
     }
 

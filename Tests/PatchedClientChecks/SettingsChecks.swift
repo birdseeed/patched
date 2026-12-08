@@ -80,6 +80,12 @@ import UpdateSources
         let openAt = view.range(of: "Text(\"Make open apps update\")")!.lowerBound, macOSBody = view.range(of: "private var macOS: some View")!.lowerBound
         try expect(updatesBody < openAt && openAt < macOSBody, "Make open apps update is not on the Updates page")
         try expect(SettingsView.openAppsDetailText.hasPrefix("Open apps are skipped unless this is on."), "detail text: \(SettingsView.openAppsDetailText)")
+        // While automatic updates are off the pickers are greyed out, and a note under them says why.
+        try expect(view.contains("if !automaticUpdates.isEnabled && !automaticUpdates.openAppDeferralsLocked {")
+                   && view.contains("Text(verbatim: Self.openAppsNeedAutomaticText)"), "Settings does not explain the greyed out open app pickers")
+        let noteAt = view.range(of: "Self.openAppsNeedAutomaticText)")!.lowerBound, countdownAt = view.range(of: "Text(\"Countdown before quitting\")")!.lowerBound
+        try expect(openAt < noteAt && noteAt < countdownAt, "The note is not under Make open apps update")
+        try expect(SettingsView.openAppsNeedAutomaticText.hasPrefix("Turn on Install updates automatically"), "note: \(SettingsView.openAppsNeedAutomaticText)")
         // A managed value is locked, and an invalid one is reported and turns enforcement off.
         struct Forced: ManagedPreferenceReading {
             let forced: [String: Any]
