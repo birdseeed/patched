@@ -18,7 +18,7 @@ output directories must be inside this repository. The app contains the
 `PatchedApp` product as `Contents/MacOS/Patched` and the `patched` product as
 `Contents/Helpers/patched`. `VERSION` supplies the display version and
 `git rev-list --count HEAD` supplies the bundle build number. The copyright notice
-is "Copyright © 2026 Andy Bridson. Licensed under the GNU GPL version 3."
+is "Copyright © 2026 Patched Limited. Licensed under the GNU GPL version 3."
 Compiler module caches and tool temporary files, including universal debug-symbol
 generation, stay under `.build/packaging-module-cache` and `.build/packaging-tmp`.
 
@@ -53,8 +53,8 @@ Create a local release archive, checksum and signature with:
 
 ```sh
 /bin/bash scripts/release.sh
-(cd dist && shasum -a 256 -c Patched-0.6.1.zip.sha256)
-(cd dist && shasum -a 256 -c Patched-0.6.1.dmg.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.2.zip.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.2.dmg.sha256)
 ```
 
 This produces `dist/Patched-<version>.zip`, `.zip.sha256` and `.zip.sig`, and a
@@ -194,7 +194,7 @@ credentials or installs the app or a real LaunchAgent.
 ## Release checklist
 
 Work through these in order for every release. `X` is the new version, for
-example `0.6.1`.
+example `0.6.2`.
 
 1. **Bump the version.** Set `VERSION` to `X` and update the version in the
    `dist/Patched-X.*` paths in this README. Commit on a `release/X` branch.

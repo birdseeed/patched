@@ -517,7 +517,7 @@ private struct UpdateQuestionCommand: View {
 /// becomes Check Again.
 enum UpdatesButtonColumn {
     static var leading: [LocalizedStringKey] { ["Update All", "Dismiss", "Not Now"] }
-    static var trailing: [LocalizedStringKey] { ["Check for Updates", "Check Again", "Checking…", "What's New", "Turn On"] }
+    static var trailing: [LocalizedStringKey] { ["Check for Updates", "Check Again", "Checking…", "What's New", "Turn On", "Export CSV…"] }
 }
 
 /// A button title sized to the widest of `column`: the others are laid out invisibly behind it.

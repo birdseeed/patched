@@ -1,13 +1,13 @@
 # Patched
 
-Patched is a free, open-source Mac app updater. It is a community project with no
-company or support behind it. The source is licensed under the GNU General Public
-License, version 3 only (GPL-3.0-only). Copyright © 2026 Andy Bridson. See
+Patched is a free, open-source Mac app updater from Patched Limited, a company
+registered in the Isle of Man. There is no paid support. The source is licensed under the GNU General Public
+License, version 3 only (GPL-3.0-only). Copyright © 2026 Patched Limited. See
 [LICENSE](LICENSE), [NOTICE](NOTICE) and [TRADEMARKS](TRADEMARKS.md), including the
 Installomator attribution. Releases up to and including v0.2.4 were released under
 the Apache License 2.0 and remain so.
 
-The "Patched" name, logo and icon are trademarks of Andy Bridson and are not covered
+The "Patched" name, logo and icon are trademarks of Patched Limited and are not covered
 by the GPL. See [TRADEMARKS](TRADEMARKS.md).
 
 Patched checks installed apps for updates, obtains update information from
@@ -499,8 +499,7 @@ the expected Team ID can still be malicious.
 
 ## Support
 
-This is a community project without company-backed support. If you find a
-problem, see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
+Patched is free, so there is no paid support. If you find a problem, see [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md).
 Chat with us in #patched on the [MacAdmins Slack](https://macadmins.org).
 If Patched saves you time, you can [buy me a coffee](https://buymeacoffee.com/andybridson).
 Donations help pay for the Apple Developer membership that signs and notarises releases.

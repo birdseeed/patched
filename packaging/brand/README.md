@@ -4,7 +4,7 @@ Patched brand kit v3, copied unchanged from the Patched.im branding kit
 (`branding/kit/favicon/app-icon-1024.png`, `branding/kit/logo/patched-mark-mono.svg`
 and `patched-mark-primary.svg`).
 
-Copyright 2026 Andy Bridson. All rights reserved. The Patched name, mark and app
+Copyright 2026 Patched Limited. All rights reserved. The Patched name, mark and app
 icon are not covered by the repository's software licence. See
 [TRADEMARKS.md](../../TRADEMARKS.md).
 

@@ -265,9 +265,13 @@ private func noSourceOutcome(_ name: String, _ reason: NoSourceReason, id: Strin
                    .hasPrefix("Patched apps 2025-12-"), "file name: \(AppsListCSV.fileName())")
         let view = try String(contentsOfFile: sourcesRoot() + "/PatchedClient/AppsListView.swift", encoding: .utf8)
         for token in ["Text(\"Export CSV…\")", ".disabled(!Self.exportEnabled(controller))", "AppsListCSV.text(rows)", "let rows = controller.rows",
-                      "panel.allowedContentTypes = [.commaSeparatedText]"] {
+                      "panel.allowedContentTypes = [.commaSeparatedText]",
+                      // Lined up with Check Again and the rows' status column, as on Updates.
+                      "ColumnButtonLabel(Text(\"Export CSV…\"), column: UpdatesButtonColumn.trailing)", ".padding(.leading, 12 - 10)"] {
             try expect(view.contains(token), "Applications list lacks \(token)")
         }
+        let exportAt = view.range(of: "Button(action: export)")!.lowerBound
+        try expect(view[exportAt...].prefix(700).contains("MoreActionsMenuSpacer()"), "Export CSV… is not inset by the hidden menu")
     }
     check("apps list: Check Now stays after a check, and a catalogue failure is explained") {
         let controller = await mixedController()

@@ -186,10 +186,13 @@ public struct AppsListView: View {
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
                 Spacer(minLength: 0)
                 if let exportNotice { Text(verbatim: exportNotice).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
-                Button(action: export) { Text("Export CSV…") }
-                    .buttonStyle(.bordered)
+                // The same column width as the check button above it, and inset by the same hidden "…" menu, so
+                // both buttons end where the rows' status column ends.
+                Button(action: export) { ColumnButtonLabel(Text("Export CSV…"), column: UpdatesButtonColumn.trailing) }
+                    .borderedButton(prominent: false)
                     .disabled(!Self.exportEnabled(controller))
                     .help(Text("Saves every app Patched found, with available updates marked, as a CSV file where you choose"))
+                MoreActionsMenuSpacer()
             }
             Divider()
             if visible.isEmpty { emptyState } else { list }
@@ -335,6 +338,8 @@ private struct AppsListRowView: View {
                 .lineLimit(1).truncationMode(.tail).frame(maxWidth: 220, alignment: .trailing)
             Menu { menuItems } label: { Image(systemName: "ellipsis.circle").accessibilityLabel(Text("Actions for \(row.name)")) }
                 .moreActionsMenuStyle()
+                // 12 pt from the status, as on Updates, so the status ends where the header's buttons end.
+                .padding(.leading, 12 - 10)
         }
         .padding(.vertical, 8)
         .contentShape(Rectangle())
