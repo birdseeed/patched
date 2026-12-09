@@ -73,6 +73,12 @@ struct MoreActionsMenuSpacer: View {
 }
 
 extension View {
+    /// The row of search and filter controls under a screen's header (Applications, History). One fixed height on
+    /// every screen, so Export CSV… at its right-hand end sits in exactly the same place whichever controls share it.
+    func listControlsRow() -> some View {
+        frame(height: 28)
+    }
+
     /// A tinted line above the list (Patched's own update, What's new, the self-update offer): its buttons end where
     /// the header's and the rows' buttons end, short of the rows' "…" menu, while its background still runs to the margin.
     func bannerInsetsAlignedWithRowButtons() -> some View {

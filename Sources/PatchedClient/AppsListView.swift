@@ -194,6 +194,7 @@ public struct AppsListView: View {
                     .help(Text("Saves every app Patched found, with available updates marked, as a CSV file where you choose"))
                 MoreActionsMenuSpacer()
             }
+            .listControlsRow()
             Divider()
             if visible.isEmpty { emptyState } else { list }
         }

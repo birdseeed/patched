@@ -98,6 +98,15 @@ final class FakeInstaller: AppUpdateInstalling, @unchecked Sendable {
         if case .success? = result.entries.first?.result { unfinished = 0 }
         return result
     }
+    private var _settled = AppRecoveryResult(entries: [])
+    /// What a check's automatic close of settled journals returns; each one lowers the unfinished count.
+    var settled: AppRecoveryResult { get { lock.lock(); defer { lock.unlock() }; return _settled } set { lock.lock(); _settled = newValue; lock.unlock() } }
+    func resolveSettledUnfinished() async -> AppRecoveryResult {
+        let result = settled
+        settled = AppRecoveryResult(entries: [])
+        unfinished = max(0, unfinished - result.entries.count)
+        return result
+    }
     func allBackups() -> [BackupRecord] {
         if let gate = blockBackups { recorder.note("backups-blocked"); gate.wait() }
         return backups
@@ -806,6 +815,7 @@ registerAvailableChecks()
 registerMacOSUpdateChecks()
 registerMacOSReminderChecks()
 registerHistoryChecks()
+registerSettledRecoveryChecks()
 registerHistoryScreenChecks()
 registerHistoryAppsLineChecks()
 registerHistoryRenderChecks()

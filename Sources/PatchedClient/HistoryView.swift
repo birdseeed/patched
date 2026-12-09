@@ -201,18 +201,17 @@ public struct HistoryView: View {
     }
 
     private var header: some View {
-        HStack(alignment: .center, spacing: 8) {
+        // On the first baseline, like Applications' header, so the two headers are exactly the same height.
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(verbatim: subtitle).font(.body).foregroundStyle(.secondary)
             Spacer(minLength: 8)
-            if let exportNotice { Text(verbatim: exportNotice).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
-            Button(action: { exportShown = true }) { Text("Export CSV…") }
-                .buttonStyle(.bordered)
-                .disabled(history.runs.isEmpty)
-                .help(Text("Saves the history as a CSV file where you choose"))
-                .accessibilityHint(Text("Choose an optional date range, then where to save the file"))
-                .popover(isPresented: $exportShown, arrowEdge: .bottom) { exportOptions }
+            // An invisible stand-in for Applications' check button, so this header is exactly as tall as that one
+            // and Export CSV… on the row below sits at the same height on both screens.
+            Button(action: {}) { ColumnButtonLabel(Text("Check Again"), column: UpdatesButtonColumn.trailing) }
+                .borderedButton(prominent: true)
+                .hidden().disabled(true).accessibilityHidden(true)
+            MoreActionsMenuSpacer().padding(.leading, 12 - 8)
         }
-        .frame(minHeight: 28)
     }
 
     /// The optional date range, then Export…, which opens the save panel. Nothing is written until a file is chosen.
@@ -282,7 +281,18 @@ public struct HistoryView: View {
             } label: { Text("App") }
             .frame(maxWidth: 260)
             Spacer(minLength: 0)
+            if let exportNotice { Text(verbatim: exportNotice).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
+            // Laid out exactly like Export CSV… on Applications: on the row under the header, the same column width,
+            // and inset by the same hidden "…" menu, so the button sits in the same place on both screens.
+            Button(action: { exportShown = true }) { ColumnButtonLabel(Text("Export CSV…"), column: UpdatesButtonColumn.trailing) }
+                .borderedButton(prominent: false)
+                .disabled(history.runs.isEmpty)
+                .help(Text("Saves the history as a CSV file where you choose"))
+                .accessibilityHint(Text("Choose an optional date range, then where to save the file"))
+                .popover(isPresented: $exportShown, arrowEdge: .bottom) { exportOptions }
+            MoreActionsMenuSpacer()
         }
+        .listControlsRow()
     }
 
     @ViewBuilder private var emptyState: some View {
@@ -379,6 +389,7 @@ private struct HistoryRunRow: View {
     }
 
     static func symbol(_ run: HistoryRun) -> String {
+        if run.failuresAllResolved { return "checkmark.circle" }
         switch run.outcome {
         case .updated: return "checkmark.circle.fill"
         case .upToDate: return "checkmark.circle"
@@ -389,6 +400,7 @@ private struct HistoryRunRow: View {
     }
 
     static func colour(_ run: HistoryRun) -> Color {
+        if run.failuresAllResolved { return .secondary }
         switch run.outcome {
         case .updated, .upToDate: return .green
         case .partial, .failed: return .orange
@@ -409,13 +421,18 @@ private struct HistoryItemRow: View {
                 if let versions { Text(verbatim: versions).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
                 Spacer(minLength: 8)
                 Text(verbatim: item.resultText).font(.callout)
-                    .foregroundStyle(item.result == .failed ? Color.orange : (item.result == .updated ? BrandAccent.color : Color.secondary))
+                    .foregroundStyle(item.result == .failed && item.resolvedAt == nil ? Color.orange
+                                     : (item.result == .updated ? BrandAccent.color : Color.secondary))
             }
-            if let reason = item.reason {
+            if item.resolvedAt != nil {
+                Text("This update finished after all: Patched later found \(item.name) installed and verified, so there is nothing to recover.")
+                    .font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if let reason = item.reason {
                 Text(verbatim: reason).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
-            if let detail = item.detail {
+            if let detail = item.detail, item.resolvedAt == nil {
                 Text(verbatim: detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
         }

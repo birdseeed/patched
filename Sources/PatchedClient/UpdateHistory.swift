@@ -56,7 +56,20 @@ public struct HistoryRun: Codable, Equatable, Sendable, Identifiable {
         return failed > 0 ? .failed : .nothingInstalled
     }
 
-    public var hasFailures: Bool { items.contains { $0.result == .failed } }
+    /// A failure that a later check or Recover found finished (see `HistoryItem.resolvedAt`) no longer counts.
+    public var hasFailures: Bool { items.contains { $0.result == .failed && $0.resolvedAt == nil } }
+    /// Something failed, and every failure was later found finished.
+    public var failuresAllResolved: Bool {
+        items.contains { $0.result == .failed } && !hasFailures
+    }
+
+    /// This run with `change` applied to its items, keeping everything else as recorded.
+    func replacingItems(_ change: (inout [HistoryItem]) -> Void) -> HistoryRun {
+        var changed = items
+        change(&changed)
+        return HistoryRun(id: id, startedAt: startedAt, finishedAt: finishedAt, trigger: trigger, appsChecked: appsChecked,
+                          updatesFound: updatesFound, outcome: outcome, note: note, items: changed)
+    }
     public func count(_ result: HistoryItem.Result) -> Int { items.filter { $0.result == result }.count }
     /// Items that enforced updates for open apps marked this way.
     public func count(_ enforcement: HistoryItem.Enforcement) -> Int { items.filter { $0.enforcement == enforcement }.count }
@@ -72,7 +85,9 @@ public struct HistoryRun: Codable, Equatable, Sendable, Identifiable {
             return note.map { checked + ", " + $0 } ?? checked
         default:
             var parts: [String] = []
-            let updated = count(.updated), failed = count(.failed)
+            let updated = count(.updated)
+            let failed = items.filter { $0.result == .failed && $0.resolvedAt == nil }.count
+            let resolved = items.filter { $0.result == .failed && $0.resolvedAt != nil }.count
             let open = items.filter { $0.result == .skippedOpen && $0.enforcement == nil }.count
             let admin = count(.needsAdmin), changed = count(.changed), cancelled = count(.cancelled)
             let waiting = count(.waiting), deferred = count(.deferred), finalQuit = count(.quitAfterFinalDeferral)
@@ -82,6 +97,7 @@ public struct HistoryRun: Codable, Equatable, Sendable, Identifiable {
             if !onlyDeferred, updated > 0 || items.isEmpty { parts.append(String(localized: "\(updated) updated")) }
             if finalQuit > 0 { parts.append(String(localized: "\(finalQuit) quit after the final deferral")) }
             if failed > 0 { parts.append(String(localized: "\(failed) failed")) }
+            if resolved > 0 { parts.append(String(localized: "\(resolved) finished later")) }
             if open > 0 { parts.append(String(localized: "\(open) skipped because open")) }
             if waiting > 0 { parts.append(String(localized: "\(waiting) open, waiting to ask you to quit")) }
             if deferred > 0 { parts.append(deferred == 1 ? String(localized: "1 deferred") : String(localized: "\(deferred) deferred")) }
@@ -128,6 +144,17 @@ public struct HistoryItem: Codable, Equatable, Sendable {
     /// What enforced updates for open apps did to this app, when they took part. nil for everything else. Optional and
     /// written only when set, so older copies of Patched still read the file (they ignore a key they do not know).
     public let enforcement: Enforcement?
+    /// For a failure that left an unfinished update: when a later check or Recover found that update finished, with the
+    /// new version installed and verified. Optional and written only when set, like `enforcement`.
+    public var resolvedAt: Date?
+
+    /// Failures that told the user to choose Recover (`PlainRefusalText` for these codes).
+    static let recoverableDetails: Set<String> = ["unresolved", "recovery_ambiguous"]
+
+    /// Whether finishing an unfinished update of `bundleID` resolves this item.
+    func isResolved(byFinishing bundleID: String) -> Bool {
+        result == .failed && resolvedAt == nil && self.bundleID == bundleID && detail.map(Self.recoverableDetails.contains) == true
+    }
 
     /// Enforced updates for open apps (see `EnforcedUpdates`).
     public enum Enforcement: String, Codable, Sendable, CaseIterable {
@@ -142,12 +169,13 @@ public struct HistoryItem: Codable, Equatable, Sendable {
     }
 
     public init(name: String, bundleID: String?, oldVersion: String?, newVersion: String?, result: Result,
-                reason: String?, detail: String? = nil, enforcement: Enforcement? = nil) {
+                reason: String?, detail: String? = nil, enforcement: Enforcement? = nil, resolvedAt: Date? = nil) {
         self.name = name; self.bundleID = bundleID; self.oldVersion = oldVersion; self.newVersion = newVersion
         self.result = result
         self.reason = reason.map { Self.bounded($0, Self.maxReasonLength) }
         self.detail = detail.map { Self.bounded($0, Self.maxDetailLength) }
         self.enforcement = enforcement
+        self.resolvedAt = resolvedAt
     }
 
     static func bounded(_ text: String, _ limit: Int) -> String {
@@ -163,7 +191,7 @@ public struct HistoryItem: Codable, Equatable, Sendable {
         }
         switch result {
         case .updated: return String(localized: "Updated")
-        case .failed: return String(localized: "Failed")
+        case .failed: return resolvedAt == nil ? String(localized: "Failed") : String(localized: "Finished later")
         case .skippedOpen: return String(localized: "Skipped, app open")
         case .needsAdmin: return String(localized: "Needs admin")
         case .changed: return String(localized: "Changed, not installed")
@@ -195,6 +223,21 @@ public enum HistoryRetention {
     func record(_ run: HistoryRun)
     /// Applies `HistoryRetention`. Called when the app launches.
     func prune(now: Date)
+    /// Marks the failures that left an unfinished update of `bundleID` as resolved at `date`, once that update was found
+    /// finished. Only the latest unresolved one: older failures of the same app were superseded by it.
+    func markUnfinishedUpdateResolved(bundleID: String, at date: Date)
+}
+
+extension HistoryRun {
+    /// `runs` (newest first) with the newest unresolved Recover failure of `bundleID` marked resolved at `date`.
+    static func resolvingUnfinished(_ runs: [HistoryRun], bundleID: String, at date: Date) -> [HistoryRun] {
+        var runs = runs.sorted { $0.startedAt > $1.startedAt }
+        guard let index = runs.firstIndex(where: { $0.items.contains { $0.isResolved(byFinishing: bundleID) } }) else { return runs }
+        runs[index] = runs[index].replacingItems { items in
+            for i in items.indices where items[i].isResolved(byFinishing: bundleID) { items[i].resolvedAt = date }
+        }
+        return runs
+    }
 }
 
 /// In memory only: checks, fixtures, and any run under the test tripwire.
@@ -207,6 +250,9 @@ public enum HistoryRetention {
         stored = Array(runs().prefix(HistoryRetention.maxRuns))
     }
     public func prune(now: Date) { stored = HistoryRetention.apply(stored, now: now) }
+    public func markUnfinishedUpdateResolved(bundleID: String, at date: Date) {
+        stored = HistoryRun.resolvingUnfinished(stored, bundleID: bundleID, at: date)
+    }
 }
 
 /// `history.json` in `~/Library/Application Support/Patched` (or a folder given by the caller). The app and the
@@ -256,6 +302,11 @@ public enum HistoryRetention {
     public func prune(now: Date) {
         if useMemory { memory.prune(now: now); return }
         change { runs in runs = HistoryRetention.apply(runs, now: now) }
+    }
+
+    public func markUnfinishedUpdateResolved(bundleID: String, at date: Date) {
+        if useMemory { memory.markUnfinishedUpdateResolved(bundleID: bundleID, at: date); return }
+        change { runs in runs = HistoryRun.resolvingUnfinished(runs, bundleID: bundleID, at: date) }
     }
 
     /// Reads, changes and writes the file under an exclusive lock. Any failure leaves the file as it was.

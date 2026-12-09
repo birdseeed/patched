@@ -345,6 +345,11 @@ var attemptedPaths = Set<String>()
     store.prune(now: Date())
 }
 
+/// A completed `patched recover` means the run that left the update unfinished did install it in the end.
+@MainActor func markResolvedInHistory(bundleID: String) {
+    historyStore()?.markUnfinishedUpdateResolved(bundleID: bundleID, at: Date())
+}
+
 @MainActor func emit(_ rows: [UpdateRow]) -> Never {
     if asJSON {
         let encoder = JSONEncoder()
@@ -426,6 +431,7 @@ case "recover":
             case .finishedFreshInstall: text = "interrupted Self Service install finished; the app passed every check and was kept"
             }
             print("\(report.targetPath): \(text) (journal \(report.journalID))")
+            if outcome == .completed { markResolvedInHistory(bundleID: report.bundleID) }
             if !report.leftovers.isEmpty {
                 failed = true
                 print("  could not remove (run `patched recover` again): " + report.leftovers.joined(separator: ", "))

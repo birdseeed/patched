@@ -12,6 +12,9 @@ public protocol AppUpdateInstalling: Sendable {
     func update(_ outcome: AppCheckOutcome, quitIfRunning: Bool) async throws -> AppUpdateReport
     func rollBack(appAt path: String, quitIfRunning: Bool) async throws -> AppUpdateReport
     func recoverUnfinished(quitIfRunning: Bool) async -> AppRecoveryResult
+    /// Closes unfinished updates that turn out to be installed and verified, without asking (see
+    /// `UpdateInstaller.resolveSettledJournals`). Returns only the ones it closed.
+    func resolveSettledUnfinished() async -> AppRecoveryResult
     func allBackups() -> [BackupRecord]
     func unfinishedTransactionCount() -> Int
     /// Journal files that could not be read. The installer refuses every update while one exists.
@@ -33,6 +36,7 @@ public protocol AppUpdateInstalling: Sendable {
 }
 
 extension AppUpdateInstalling {
+    public func resolveSettledUnfinished() async -> AppRecoveryResult { AppRecoveryResult(entries: []) }
     /// Installers without backups report none and delete nothing.
     public func backupUsage() -> (apps: Int, bytes: Int64) { (0, 0) }
     public func deleteBackups(olderThan cutoff: Date?) -> BackupCleanupResult { BackupCleanupResult() }
@@ -95,8 +99,11 @@ public struct AppRecoveryResult: Sendable, Equatable {
         public let targetPath: String
         public let result: Result<RecoveryOutcome, InstallRefusal>
         public let leftovers: [String]
-        public init(targetPath: String, result: Result<RecoveryOutcome, InstallRefusal>, leftovers: [String] = []) {
-            self.targetPath = targetPath; self.result = result; self.leftovers = leftovers
+        /// The app the journal was for, so its history line can be marked resolved.
+        public let bundleID: String?
+        public init(targetPath: String, result: Result<RecoveryOutcome, InstallRefusal>, leftovers: [String] = [],
+                    bundleID: String? = nil) {
+            self.targetPath = targetPath; self.result = result; self.leftovers = leftovers; self.bundleID = bundleID
         }
     }
     public let entries: [Entry]
@@ -126,8 +133,13 @@ extension UpdateInstaller: AppUpdateInstalling {
     public func recoverUnfinished(quitIfRunning: Bool) async -> AppRecoveryResult {
         let result = await recover(quitIfRunning: quitIfRunning)
         return AppRecoveryResult(entries: result.reports.map {
-            .init(targetPath: $0.targetPath, result: $0.result, leftovers: $0.leftovers)
+            .init(targetPath: $0.targetPath, result: $0.result, leftovers: $0.leftovers, bundleID: $0.bundleID)
         }, unreadable: result.unreadable)
+    }
+    public func resolveSettledUnfinished() async -> AppRecoveryResult {
+        AppRecoveryResult(entries: await resolveSettledJournals().map {
+            .init(targetPath: $0.targetPath, result: $0.result, leftovers: $0.leftovers, bundleID: $0.bundleID)
+        })
     }
     public func allBackups() -> [BackupRecord] { backups(bundleID: nil) }
     public var backupsFolder: String? { locations.backups }
@@ -1044,6 +1056,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             self.checkTask = nil
             self.summary = Self.checkSummary(self.rows)
             self.onCheckFinished?(.succeeded)
+            await self.resolveSettledUpdates()
             await self.refreshInstallerState()
             await self.applyBackupRetention()
             // Only a successful check may release a queued Update All, and only after the install-blocking
@@ -2315,8 +2328,32 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         }
     }
 
+    /// After a check: closes unfinished updates whose new version turns out to be installed and verified (Apple's
+    /// Installer finished after Patched stopped waiting, say), so the Recover banner does not outlive the problem.
+    /// Anything that still needs a decision is left for Recover.
+    func resolveSettledUpdates() async {
+        let installer = installer
+        let settled = await Self.background { await installer.resolveSettledUnfinished() }
+        var lines: [String] = []
+        for entry in settled.entries {
+            guard case .success(.completed) = entry.result else { continue }
+            let name = ((entry.targetPath as NSString).lastPathComponent as NSString).deletingPathExtension
+            lines.append(String(localized: "\(name): the earlier update had finished; nothing to recover."))
+            markHistoryResolved(entry)
+        }
+        if !lines.isEmpty { recoveryMessage = lines.joined(separator: "\n") }
+    }
+
+    private func markHistoryResolved(_ entry: AppRecoveryResult.Entry) {
+        // Only a completed update means the failed run's update is in fact installed.
+        guard let bundleID = entry.bundleID, case .success(.completed) = entry.result else { return }
+        history?.markUnfinishedUpdateResolved(bundleID: bundleID, at: historyNow())
+        reloadHistory()
+    }
+
     private func performRecover(quit: Bool) async {
         let result = await installer.recoverUnfinished(quitIfRunning: quit)
+        for entry in result.entries { markHistoryResolved(entry) }
         var lines: [String] = result.unreadable.map { String(localized: "journal \($0): unreadable, left in place for inspection") }
         var running = false
         var touched: [String] = []
@@ -2620,6 +2657,10 @@ struct LazyInstaller: AppUpdateInstalling {
     func recoverUnfinished(quitIfRunning: Bool) async -> AppRecoveryResult {
         guard let installer = try? real() else { return AppRecoveryResult(entries: []) }
         return await installer.recoverUnfinished(quitIfRunning: quitIfRunning)
+    }
+    func resolveSettledUnfinished() async -> AppRecoveryResult {
+        guard let installer = try? real() else { return AppRecoveryResult(entries: []) }
+        return await installer.resolveSettledUnfinished()
     }
     func allBackups() -> [BackupRecord] { (try? real())?.allBackups() ?? [] }
     func backupUsage() -> (apps: Int, bytes: Int64) { (try? real())?.backupUsage() ?? (0, 0) }

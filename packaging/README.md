@@ -53,8 +53,8 @@ Create a local release archive, checksum and signature with:
 
 ```sh
 /bin/bash scripts/release.sh
-(cd dist && shasum -a 256 -c Patched-0.6.2.zip.sha256)
-(cd dist && shasum -a 256 -c Patched-0.6.2.dmg.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.3.zip.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.3.dmg.sha256)
 ```
 
 This produces `dist/Patched-<version>.zip`, `.zip.sha256` and `.zip.sig`, and a
@@ -194,7 +194,7 @@ credentials or installs the app or a real LaunchAgent.
 ## Release checklist
 
 Work through these in order for every release. `X` is the new version, for
-example `0.6.2`.
+example `0.6.3`.
 
 1. **Bump the version.** Set `VERSION` to `X` and update the version in the
    `dist/Patched-X.*` paths in this README. Commit on a `release/X` branch.
@@ -222,7 +222,11 @@ example `0.6.2`.
    strings to `scripts/scan-internal.allow`. Commit as `Release X: <summary>`
    and push to `main`.
 7. **GitHub release.** Create `vX` on `birdseeed/patched` with all five `dist`
-   assets and the release notes, and mark it as latest.
+   assets and the release notes, and mark it as latest. The notes' Update
+   section starts "Patched will offer this update in its menu." with no
+   version qualifier: everyone is on a self-updating version (Andy,
+   8 December 2026), so never write "If you're on 0.1.3 or later" or any
+   other reference to older versions.
 8. **Homebrew.** In `birdseeed/homebrew-patched`, set `version` and `sha256`
    (of the `.dmg`) in `Casks/patched.rb`, then commit and push.
 9. **Update patched.im.** The site source is the private website repository. Follow the

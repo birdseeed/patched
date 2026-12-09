@@ -477,6 +477,11 @@ private func item(_ name: String, _ result: HistoryItem.Result, id: String? = ni
         for forbidden in ["URLSession", "URLRequest", ".onAppear { export", "Task { export"] {
             try expect(!view.contains(forbidden), "History view contains \(forbidden)")
         }
+        // In the same place as Export CSV… on Applications: the row under the header, the same column, the same inset.
+        let controlsAt = view.range(of: "private var controls: some View")!.lowerBound
+        let exportAt = view.range(of: "ColumnButtonLabel(Text(\"Export CSV…\"), column: UpdatesButtonColumn.trailing)")?.lowerBound
+        try expect(exportAt.map { $0 > controlsAt } == true, "History's Export CSV… is not in the controls row, sized like Applications'")
+        try expect(view[exportAt!...].prefix(700).contains("MoreActionsMenuSpacer()"), "History's Export CSV… is not inset by the hidden menu")
         let model = try String(contentsOf: root.appendingPathComponent("Sources/PatchedClient/UpdateHistory.swift"), encoding: .utf8)
         for forbidden in ["URLSession", "URLRequest", "HTTPFetching", "NSSavePanel"] {
             try expect(!model.contains(forbidden), "UpdateHistory contains \(forbidden)")
