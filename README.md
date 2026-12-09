@@ -17,10 +17,14 @@ or later.
 
 <!-- Raw HTML so the 2x screenshots display at their natural size; these paths are
      relative to the repository root, where the export promotes this file. -->
-<p><img src="docs/images/patched-updates.png" width="760" alt="The Patched Updates screen, listing installed apps with version, update source and status, and an Update button for Google Chrome"></p>
+<p><img src="docs/images/patched-updates.png" width="760" alt="The Updates screen in Patched, with 45 apps checked and none needing an update, listing installed apps with their version, update source and Roll back buttons. The sidebar has Updates, Applications, History, Help and Support and Settings."></p>
 <p>
-<img src="docs/images/patched-menu.png" width="320" alt="The Patched menu bar menu, showing two updates available and an Update All button">
-<img src="docs/images/patched-applications.png" width="430" alt="The Applications screen filtered to apps with updates">
+<img src="docs/images/patched-menu.png" width="250" alt="The Patched menu bar menu showing two updates available and an Update All option.">
+<img src="docs/images/patched-applications.png" width="500" alt="The Applications screen in Patched, listing installed apps with their version, update source and status, with a search box, the filters All, Updates, Up to date, No source and Hidden, and an Export CSV button.">
+</p>
+<p>
+<img src="docs/images/patched-settings.png" width="370" alt="The Updates page of the Settings window in Patched, with Install updates automatically and Also update Patched itself switched on at 02:00, and Make open apps update set to after one Not Now with a one-minute countdown.">
+<img src="docs/images/patched-help.png" width="380" alt="The Help and Support screen in Patched, naming Patched Limited, with Buy me a coffee, Report a problem, Contact the developer and Source code buttons.">
 </p>
 
 ## Requirements
@@ -30,10 +34,11 @@ not supported. Building from source needs Swift 6.
 
 ## Download
 
-Releases are on [GitHub Releases](https://github.com/birdseeed/patched/releases).
-From 0.1.7, releases are signed with my Developer ID (Team ID `Y9352JY7U8`) and
-notarised by Apple, so they open normally the first time; see
-[Install a release](#install-a-release).
+The latest release is on [GitHub Releases](https://github.com/birdseeed/patched/releases/latest)
+and [patched.im](https://patched.im), or install it with Homebrew (see
+[Install a release](#install-a-release)). Releases are signed with my Developer ID
+(Team ID `Y9352JY7U8`) and notarised by Apple, so they open normally the first time.
+Once installed, Patched keeps itself up to date.
 
 ## Build from source
 
@@ -77,13 +82,11 @@ Patched keeps a small curated catalogue of per-app knowledge: update feeds for a
 
 If Patched finds no update source for an app, or only an unconfirmed one, its … menu on the Applications screen has **Report Missing App…**. A click checks that app again, copies a short report to the clipboard and opens a pre-filled issue on this repository in your browser. The report holds the app's name, file name, bundle ID and version, the Patched and macOS versions, and the `patched check --explain` reasoning for the app (the feeds it looked at and the App Store storefront it used). It never includes the app's full path or your account name. Patched sends nothing itself: you read the issue and choose whether to submit it, or paste the report into an email to hello@patched.im instead.
 
-Patched also tells you when a newer Patched release exists. On the same schedule (when it opens, every three hours and on Check Now) it makes a single anonymous request to GitHub for the latest release of this repository (`api.github.com/repos/birdseeed/patched/releases/latest`). The request carries no identifying data beyond a plain `Patched/<version>` User-Agent. If the release is newer than the app you are running, the menu and the Updates screen show "Patched 0.2.0 is available" with a **Download** button, and you get one notification per new version. Download opens that release's page on GitHub in your browser, only when you click it.
+Patched also tells you when a newer Patched release exists. On the same schedule (when it opens, every three hours and on Check Now) it makes a single anonymous request to GitHub for the latest release of this repository (`api.github.com/repos/birdseeed/patched/releases/latest`). The request carries no identifying data beyond a plain `Patched/<version>` User-Agent. If the release is newer than the app you are running, the menu and the Updates screen show "Patched &lt;version&gt; is available" with a **Download** button, and you get one notification per new version. Download opens that release's page on GitHub in your browser, only when you click it.
 
 Patched also tells you when a macOS update is waiting. On the same schedule, and on a plain `patched check`, it makes one more anonymous request, to Apple's public list of OS versions (`gdmf.apple.com/v2/pmv`), with the same plain `Patched/<version>` User-Agent and nothing else. It only counts versions that list your Mac. It also reads `/Library/Preferences/com.apple.SoftwareUpdate.plist`, which needs no network, and uses that on its own when Apple's list cannot be reached. A pinned macOS row at the top of Updates shows the update, and **Open Software Update** opens System Settings, where Apple's own updater installs it. **What's New** and **Security notes** open Apple's own pages in your browser; Patched makes no requests to them. Patched never downloads or installs macOS, and Update All, automatic updates and `patched update` leave the macOS row out. A new major version is shown without notifications; for an update within the version you run, you get one notification, and Settings can remind you every 1, 3 or 7 days (off by default).
 
-Patched can also update itself, normally only when you ask. Next to **Download** there is an **Update** button (and an **Update…** button on the notification). It asks "Update Patched to 0.2.0? Patched will quit and reopen." and does nothing until you confirm. Then it downloads that release's ZIP from GitHub, checks it against an Ed25519 signature made with my release key (the public half is built into Patched), checks the new app's bundle ID, version and code signature, swaps it in for the running Patched, keeps the previous version as a backup, and reopens. If any check fails, the installed Patched is left as it was. If replacing Patched would need administrator rights, it opens the release page instead. Scheduled checks, Update All and the command line never install Patched. The one exception is the opt-in "Also update Patched itself", which works with or without automatic app updates (see below).
-
-If you have Patched 0.1.2 or earlier, install 0.1.3 by hand once (see [Install a release](#install-a-release)); from then on Patched offers in-app updates.
+Patched can also update itself, normally only when you ask. Next to **Download** there is an **Update** button (and an **Update…** button on the notification). It asks "Update Patched to &lt;version&gt;? Patched will quit and reopen." and does nothing until you confirm. Then it downloads that release's ZIP from GitHub, checks it against an Ed25519 signature made with my release key (the public half is built into Patched), checks the new app's bundle ID, version and code signature, swaps it in for the running Patched, keeps the previous version as a backup, and reopens. If any check fails, the installed Patched is left as it was. If replacing Patched would need administrator rights, it opens the release page instead. Scheduled checks, Update All and the command line never install Patched. The one exception is the opt-in "Also update Patched itself", which works with or without automatic app updates (see below).
 
 Patched keeps its update state and backups in
 `~/Library/Application Support/Patched/Updater`, and its cache in
@@ -163,9 +166,7 @@ run also cancels Patched's own update that day. Update All, ordinary checks and 
 install Patched. Updating Patched by hand works as soon as a version appears, and once, after
 you update Patched by hand, the Updates screen offers to turn this on ("Turn On" or "Not Now";
 it is not shown again either way, nor when your organisation manages these settings). Turn on
-ticks only this box; it never turns on automatic app updates. Before 0.5.3 the box only counted while automatic
-updates were on, so on upgrade a tick left over with automatic updates off is cleared once
-rather than switched on.
+ticks only this box; it never turns on automatic app updates.
 
 An organisation sets this with a configuration profile that manages the `im.patched.app`
 preference domain (managed preferences). A minimal payload, with a placeholder UUID to replace:
@@ -327,13 +328,13 @@ profile, run `patched catalogue list` to check it. See `THREAT-MODEL.md`, "Self 
 
 ## Install a release
 
-Releases are for Apple silicon. From 0.1.7 they are signed with my Developer ID
+Releases are for Apple silicon. They are signed with my Developer ID
 Application certificate (Team ID `Y9352JY7U8`), notarised by Apple and stapled.
 
 The easiest install is the disk image: download `Patched-<version>.dmg` from
 [GitHub Releases](https://github.com/birdseeed/patched/releases), open it and drag
 Patched to Applications. Check its SHA-256 against the one in the release notes
-first if you like (`shasum -a 256 Patched-0.1.7.dmg`).
+first if you like (`shasum -a 256 Patched-<version>.dmg`).
 
 With Homebrew:
 
@@ -345,19 +346,13 @@ brew install --cask birdseeed/patched/patched
 Homebrew only loads casks from taps you have chosen to trust, so the first command is needed once.
 
 The ZIP is still there for manual installs, and it is what Patched uses to update
-itself: download it, check its SHA-256 (`shasum -a 256 Patched-0.1.7.zip`), extract
+itself: download it, check its SHA-256 (`shasum -a 256 Patched-<version>.zip`), extract
 it, then move the included Patched app to your Applications folder. Either way it
 opens without any Gatekeeper prompt beyond the usual "downloaded from the internet"
 question.
 
-Releases up to 0.1.6 were ad-hoc signed and not notarised. If you install one of
-those, macOS may block it: check that you trust the source, then use System
-Settings → Privacy & Security → Open Anyway for that specific app. Do not disable
-Gatekeeper or lower system security globally.
-
 Each release also has a `Patched-<version>.zip.sig` file: the Ed25519 signature
-Patched checks before it updates itself, made with my release key. From 0.1.7,
-Patched also requires its own updates to be signed by Team ID `Y9352JY7U8` and
+Patched checks before it updates itself, made with my release key. Patched also requires its own updates to be signed by Team ID `Y9352JY7U8` and
 notarised, so a release needs both the release key and the Developer ID. Patched
 never updates itself from the disk image.
 
@@ -367,8 +362,7 @@ Dragging Patched to the Trash leaves its data behind on purpose. The most import
 part is the rollback backups: the previous version of each app Patched has updated,
 which can add up to several gigabytes and may be the only copy of that version.
 
-The easiest way is **Uninstall Patched…** in Patched's Settings (in the menu bar menu
-in earlier versions). It turns off
+The easiest way is **Uninstall Patched…** in Patched's Settings. It turns off
 Open at login, removes Patched's data, moves Patched to the Trash and quits. It asks
 whether to keep the backups (they stay in
 `~/Library/Application Support/Patched/Updater/backups`, so a reinstalled Patched can
