@@ -123,6 +123,8 @@ import UpdateSources
     /// copy shows on the Updates screen (see `AutomaticUpdateSettings.showsSelfUpdateNote`).
     private func offerSelfUpdatesAfterConfirmedSelfUpdate() {
         appUpdates.onConfirmedSelfUpdateInstalled = { [weak automatic = automaticUpdates] in automatic?.markSelfUpdateNotePending() }
+        // An automatic self-update leaves its version for the reopened copy, which announces it once.
+        appUpdates.onAutomaticSelfUpdateInstalled = { [weak automatic = automaticUpdates] version in automatic?.noteSelfUpdateInstalled(version) }
     }
     /// Available is listed in the sidebar only while a catalogue is managed on this Mac (valid or not).
     private func bindAvailableVisibility() {

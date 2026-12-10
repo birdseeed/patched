@@ -7,7 +7,8 @@ import PatchedShell
 
 // "Also update Patched itself": an opt-in of its own, beside automatic updates. The setting and its managed override,
 // the 24-hour local soak, when the scheduled run may install Patched (after its app updates, only when idle, never
-// from Update All), what a failure leaves behind, the history line, and the one-time offer after a confirmed
+// from Update All), that no "available" notification asks for a click while it is on, the one "Patched was updated"
+// notification after it, what a failure leaves behind, the history line, and the one-time offer after a confirmed
 // self-update. Everything is a fake: no clock, timer, preferences, network, GitHub or real Patched.app.
 
 private let gmtSelf: Calendar = {
@@ -229,6 +230,79 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
         try expect(store.selfReleaseSighting == SelfReleaseSighting(version: "0.3.0", fingerprint: fp("0.3.0"), firstSeen: on(11, 15)),
                    "a newer version did not reset: \(String(describing: store.selfReleaseSighting))")
         try expect(r.selfInstalls.isEmpty, "installed with the setting off")
+    }
+
+    // MARK: No prompt, one "updated" notification
+
+    check("self automatic: with the box on, Patched's own release is never announced as available; with it off, it is") {
+        // On: a check the evening before finds it and says nothing; the run once it has waited 24 hours installs it.
+        let (on1, _) = selfSettings(enabled: false, selfUpdates: true)
+        let r = SelfRig(now: on(10, 20), settings: on1)
+        r.rig.scheduler.start(); await r.settle()
+        try expect(r.rig.notifier.postedSelf.isEmpty && r.selfInstalls.isEmpty, "announced or installed early: \(r.rig.notifier.postedSelf)")
+        r.rig.clock.date = on(11, 2, 10); r.rig.wake.wake(); try r.rig.timer.fireActive(); await r.settle()
+        try r.rig.timer.fireActive(); await r.settle()
+        try expect(r.selfInstalls.isEmpty, "installed before its 24 hours: \(r.selfInstalls)")
+        r.rig.clock.date = on(12, 2, 10); r.rig.wake.wake(); try r.rig.timer.fireActive(); await r.settle()
+        try r.rig.timer.fireActive(); await r.settle()
+        try expect(r.selfInstalls == ["self-install 0.2.0"], "the next day's run did not install it: \(r.selfInstalls)")
+        try expect(r.rig.notifier.postedSelf.isEmpty, "a click was asked for: \(r.rig.notifier.postedSelf)")
+        // Off: announced as before.
+        let (off, _) = selfSettings(enabled: false, selfUpdates: false)
+        let o = SelfRig(now: on(10, 20), settings: off)
+        o.rig.scheduler.start(); await o.settle()
+        try expect(o.rig.notifier.postedSelf.map(\.version) == ["0.2.0"], "not announced with the box off: \(o.rig.notifier.postedSelf)")
+        // A release with no signed zip can't install itself, so it is announced even with the box on.
+        let (on2, _) = selfSettings(enabled: false, selfUpdates: true)
+        let page = URL(string: "https://github.com/birdseeed/patched/releases/tag/v0.2.0")!
+        let n = SelfRig(now: on(10, 20), settings: on2, release: .newer(PatchedRelease(version: "0.2.0", pageURL: page)))
+        n.rig.scheduler.start(); await n.settle()
+        try expect(n.rig.notifier.postedSelf.map(\.version) == ["0.2.0"], "a notify-only release went unannounced")
+    }
+
+    check("self automatic: once an automatic attempt failed, the next check announces the release as usual") {
+        let (s, store) = selfSettings(enabled: false, selfUpdates: true)
+        store.selfReleaseSighting = SelfReleaseSighting(version: "0.2.0", fingerprint: fp("0.2.0"), firstSeen: on(10, 1))
+        let r = SelfRig(now: on(11, 2), settings: s)
+        r.selfInstaller.failure = InstallRefusal.io("disk full")
+        r.rig.scheduler.start(); await r.settle()
+        try expect(r.selfInstalls == ["self-install 0.2.0"] && r.rig.notifier.postedSelf.isEmpty, "first run: \(r.selfInstalls) \(r.rig.notifier.postedSelf)")
+        r.rig.clock.advance(UpdateCheckScheduler.interval); try r.rig.timer.fireActive(); await r.settle()
+        try expect(r.rig.notifier.postedSelf.map(\.version) == ["0.2.0"], "not announced after the failure: \(r.rig.notifier.postedSelf)")
+    }
+
+    check("self automatic: the reopened Patched says once that it was updated; a click-installed or stale record says nothing") {
+        let (s, store) = selfSettings(enabled: false, selfUpdates: true)
+        store.selfReleaseSighting = SelfReleaseSighting(version: "0.2.0", fingerprint: fp("0.2.0"), firstSeen: on(10, 1))
+        let r = SelfRig(now: on(11, 2), settings: s)
+        r.controller.onAutomaticSelfUpdateInstalled = { version in s.noteSelfUpdateInstalled(version) }
+        var recordedAtRelaunch: String?
+        r.selfInstaller.onRelaunch = { recordedAtRelaunch = store.selfUpdateInstalledVersion }
+        r.rig.scheduler.start(); await r.settle()
+        try expect(recordedAtRelaunch == "0.2.0", "not recorded before reopening: \(String(describing: recordedAtRelaunch))")
+        try expect(r.rig.notifier.postedSelfUpdated.isEmpty, "the old copy announced it")
+        // The new copy starts: one notification, then the record is gone.
+        let reopened = SelfRig(now: on(11, 2, 5), settings: s, release: .noNews)
+        reopened.controller.selfRunningVersion = "0.2.0"
+        reopened.rig.scheduler.start(); await reopened.settle()
+        try expect(reopened.rig.notifier.postedSelfUpdated == ["0.2.0"], "announced: \(reopened.rig.notifier.postedSelfUpdated)")
+        try expect(store.selfUpdateInstalledVersion == nil, "the record was kept")
+        reopened.rig.scheduler.stop(); reopened.rig.scheduler.start(); await reopened.settle()
+        try expect(reopened.rig.notifier.postedSelfUpdated == ["0.2.0"], "announced twice: \(reopened.rig.notifier.postedSelfUpdated)")
+        // A record for another version (the reopening failed and the old copy restarted) is dropped silently.
+        store.selfUpdateInstalledVersion = "0.3.0"
+        let stale = SelfRig(now: on(11, 3), settings: s, release: .noNews)
+        stale.controller.selfRunningVersion = "0.2.0"
+        stale.rig.scheduler.start(); await stale.settle()
+        try expect(stale.rig.notifier.postedSelfUpdated.isEmpty && store.selfUpdateInstalledVersion == nil, "a stale record was announced or kept")
+        // A confirmed click never leaves the record.
+        let (c, cStore) = selfSettings(enabled: false, selfUpdates: false)
+        let click = SelfRig(now: on(10, 20), settings: c)
+        click.controller.onAutomaticSelfUpdateInstalled = { version in c.noteSelfUpdateInstalled(version) }
+        click.rig.scheduler.start(); await click.settle()
+        click.controller.requestSelfUpdate(); click.controller.confirmSelfUpdate(); await click.settle()
+        try expect(click.selfInstalls == ["self-install 0.2.0"] && cStore.selfUpdateInstalledVersion == nil,
+                   "a click left an automatic record: \(click.selfInstalls) \(String(describing: cStore.selfUpdateInstalledVersion))")
     }
 
     // MARK: The scheduled run

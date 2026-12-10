@@ -692,6 +692,9 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// Called once a confirmed (clicked) self-update has installed, just before Patched reopens. The session uses it
     /// to offer "Also update Patched itself" once in the new copy. Never called by the automatic path.
     var onConfirmedSelfUpdateInstalled: (() -> Void)?
+    /// Called once the scheduled run's self-update has installed, with the version, just before Patched reopens. The
+    /// session uses it so the new copy posts one "Patched was updated" notification. Never called for a click.
+    @_spi(Testing) public var onAutomaticSelfUpdateInstalled: ((String) -> Void)?
     private var selfInstallTask: Task<Void, Never>?
     private var selfApplyTask: Task<Void, Never>?
     /// Called when a lookup of the current check has been applied. Used by the background scheduler.
@@ -1312,7 +1315,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             case .success(let report):
                 self.recordSelfUpdate(started, version: version, from: report.fromVersion, result: .updated, reason: nil, detail: nil,
                                       trigger: trigger)
-                if !automatic { self.onConfirmedSelfUpdateInstalled?() }
+                if automatic { self.onAutomaticSelfUpdateInstalled?(version) } else { self.onConfirmedSelfUpdateInstalled?() }
                 self.selfInstall = .reopening(version: version)
                 do { try installer.relaunch(report) } catch {
                     self.isWorking = false

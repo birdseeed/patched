@@ -7,8 +7,8 @@ import UpdateSources
 // what gets installed is decided by `AppUpdatesController.updateAll(automatic:)`, the same path as Update All.
 // "Also update Patched itself" is a separate opt-in, also off by default and independent of automatic app updates:
 // at the same chosen time the scheduled run installs a Patched release this Mac has known about for at least
-// 24 hours (`SelfUpdateSoak`), through the same signed self-update path as a confirmed click. With only this on, the
-// run installs no app updates. An organisation that turns automatic updates off (or sets an invalid value) without
+// 24 hours (`SelfUpdateSoak`), without asking, through the same signed self-update path as a confirmed click, and the
+// reopened Patched posts one "Patched was updated" notification. With only this on, the run installs no app updates. An organisation that turns automatic updates off (or sets an invalid value) without
 // managing this key turns it off and locks it too.
 
 /// A time of day, hour and minute, with a strict "HH:mm" text form for managed preferences.
@@ -117,6 +117,9 @@ public enum SelfUpdateSoak {
     var selfUpdateAttempt: SelfReleaseAttempt? { get set }
     /// Set by a confirmed (manual) self-update just before Patched reopens: the new copy may offer the setting once.
     var selfUpdateNotePending: Bool { get set }
+    /// The version an automatic self-update installed, set just before Patched reopens. The reopened copy posts one
+    /// "Patched was updated" notification for it and clears it.
+    var selfUpdateInstalledVersion: String? { get set }
     /// The one-time offer has been shown or answered, so it never appears again.
     var selfUpdateNoteDone: Bool { get set }
     /// Set once the stored "Also update Patched itself" has been checked against the rule before 0.5.3, when it only
@@ -141,6 +144,7 @@ public enum SelfUpdateSoak {
     public var selfReleaseSighting: SelfReleaseSighting?
     public var selfUpdateAttempt: SelfReleaseAttempt?
     public var selfUpdateNotePending = false
+    public var selfUpdateInstalledVersion: String?
     public var selfUpdateNoteDone = false
     public var selfUpdatesIndependenceMigrated = false
     public var openAppDeferrals = 0
@@ -162,6 +166,7 @@ public enum SelfUpdateSoak {
     private static let attemptFingerprintKey = "im.patched.automaticSelfUpdateAttemptFingerprint"
     private static let notePendingKey = "im.patched.selfUpdateNotePending"
     private static let noteDoneKey = "im.patched.selfUpdateNoteDone"
+    private static let installedVersionKey = "im.patched.automaticSelfUpdateInstalledVersion"
     private static let independenceKey = "im.patched.selfUpdatesIndependenceMigrated"
     private static let openAppDeferralsKey = "im.patched.openAppDeferrals"
     private static let openAppCountdownKey = "im.patched.openAppCountdownMinutes"
@@ -235,6 +240,14 @@ public enum SelfUpdateSoak {
         get { useMemory ? memory.selfUpdateNotePending : UserDefaults.standard.bool(forKey: Self.notePendingKey) }
         set { if useMemory { memory.selfUpdateNotePending = newValue } else { UserDefaults.standard.set(newValue, forKey: Self.notePendingKey) } }
     }
+    public var selfUpdateInstalledVersion: String? {
+        get { useMemory ? memory.selfUpdateInstalledVersion : UserDefaults.standard.string(forKey: Self.installedVersionKey) }
+        set {
+            if useMemory { memory.selfUpdateInstalledVersion = newValue; return }
+            if let newValue { UserDefaults.standard.set(newValue, forKey: Self.installedVersionKey) }
+            else { UserDefaults.standard.removeObject(forKey: Self.installedVersionKey) }
+        }
+    }
     public var selfUpdateNoteDone: Bool {
         get { useMemory ? memory.selfUpdateNoteDone : UserDefaults.standard.bool(forKey: Self.noteDoneKey) }
         set { if useMemory { memory.selfUpdateNoteDone = newValue } else { UserDefaults.standard.set(newValue, forKey: Self.noteDoneKey) } }
@@ -285,7 +298,7 @@ public enum SelfUpdateSoak {
     /// Shown when an organisation's open app value was ignored. It fails safe: no app is ever quit.
     public static let openAppInvalidNote = String(localized: "Your organisation set an open app value Patched could not use, so Patched never quits open apps to update them.")
     /// Under "Also update Patched itself", in Settings and first-run setup.
-    public static let selfUpdatesDetailText = String(localized: "Patched installs its own new versions a day after they come out, then reopens.")
+    public static let selfUpdatesDetailText = String(localized: "Patched installs its own new versions a day after they come out, without asking, then reopens and lets you know it was updated.")
 
     @Published public private(set) var isEnabled = false
     @Published public private(set) var time = TimeOfDay.default
@@ -439,6 +452,15 @@ public enum SelfUpdateSoak {
     /// Whether `version` with `fingerprint` has been known here long enough to install without a click.
     public func selfReleaseSoaked(_ version: String, fingerprint: String?, now: Date) -> Bool {
         SelfUpdateSoak.isSoaked(version, fingerprint: fingerprint, now: now, record: store.selfReleaseSighting)
+    }
+    /// The automatic self-update installed `version` and Patched is about to reopen: the new copy announces it once.
+    public func noteSelfUpdateInstalled(_ version: String) { store.selfUpdateInstalledVersion = version }
+    /// The reopened Patched's "was updated" announcement: the version an automatic self-update installed, when this copy
+    /// is that version. Cleared either way, so it is offered at most once and a stale record never lingers.
+    public func takeSelfUpdateInstalled(runningVersion: String?) -> String? {
+        guard let version = store.selfUpdateInstalledVersion else { return nil }
+        store.selfUpdateInstalledVersion = nil
+        return version == runningVersion ? version : nil
     }
     /// Whether the automatic self-update has already tried this exact release. A new version or fingerprint has not.
     public func selfUpdateAlreadyAttempted(_ version: String, fingerprint: String) -> Bool {

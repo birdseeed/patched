@@ -53,8 +53,8 @@ Create a local release archive, checksum and signature with:
 
 ```sh
 /bin/bash scripts/release.sh
-(cd dist && shasum -a 256 -c Patched-0.6.3.zip.sha256)
-(cd dist && shasum -a 256 -c Patched-0.6.3.dmg.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.4.zip.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.4.dmg.sha256)
 ```
 
 This produces `dist/Patched-<version>.zip`, `.zip.sha256` and `.zip.sig`, and a
@@ -194,7 +194,7 @@ credentials or installs the app or a real LaunchAgent.
 ## Release checklist
 
 Work through these in order for every release. `X` is the new version, for
-example `0.6.3`.
+example `0.6.4`.
 
 1. **Bump the version.** Set `VERSION` to `X` and update the version in the
    `dist/Patched-X.*` paths in this README. Commit on a `release/X` branch.

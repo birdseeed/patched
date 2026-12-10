@@ -223,7 +223,10 @@ installs it, and a newer version or fingerprint is tried as usual. Stop during t
 cancels that day's self-update. A failure leaves Patched as it was, opens nothing
 (not even the release page for a release that needs admin rights), keeps the normal Update
 offer and is written to the local history. A success is written to the history before
-Patched quits and reopens.
+Patched quits and reopens. While the setting is on, the "Patched … is available" notification (whose button
+asks for a confirmed click) is not posted for a release the run will install; the reopened
+Patched posts one "Patched was updated" notification instead, which has no buttons and only
+opens the Updates view.
 
 **What is checked, in order.** Any failure stops the update and leaves the
 installed Patched exactly as it was:

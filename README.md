@@ -147,7 +147,9 @@ updates have finished. Either way it happens only when nothing else is going on:
 back, recovery or Self Service install, and no open question. Patched waits until this Mac has
 known about that exact release for at least 24 hours, timed by its own clock from when its
 release check first reported it (no date from GitHub is used), so in practice it is installed
-at the first daily run after that. "That exact release" means the version and the two files
+at the first daily run after that. Nothing asks you to click: while this is on, Patched does not post the usual "Patched … is
+available" notification for a release it will install, and once it has updated itself the reopened
+Patched posts a single "Patched was updated to …" notification. "That exact release" means the version and the two files
 GitHub lists for it, told apart by each file's GitHub asset id (and its digest, when GitHub
 gives one): a newer version, a file replaced under the same name, or a release that a check here saw
 disappear before it was published again all start the wait again. It installs only when the latest release
@@ -159,7 +161,7 @@ release without them (or with a malformed digest) can still be installed with Up
 automatically. It uses
 exactly the same download and checks as clicking Update (see above), then quits and reopens,
 and the run is recorded in History. If anything fails, Patched stays as it is, opens nothing,
-and the usual Update button stays on offer. A release that was tried automatically and failed
+and the usual Update button stays on offer (the next check announces it as usual). A release that was tried automatically and failed
 (or installed but could not reopen Patched) is not tried automatically again: Update still
 installs it, and a newer version or a new upload is tried as usual. Pressing Stop during the
 run also cancels Patched's own update that day. Update All, ordinary checks and the command line still never

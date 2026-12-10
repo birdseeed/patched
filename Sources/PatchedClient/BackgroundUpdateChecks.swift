@@ -18,8 +18,9 @@ import UpdateInstaller
 // default, see EnforcedUpdates.swift), is an open app it skipped asked about afterwards, and quit politely (never
 // forced) once the user says Update Now or a final countdown they saw runs out. Then, only with the second opt-in "Also update Patched itself" in
 // effect, `runAutomaticSelfUpdateIfOwed()` may install Patched's own release, once that run is over, when
-// nothing else is going on and this Mac has known that exact version for at least 24 hours. It uses the same
-// signed self-update path as a confirmed click. Nothing else in this file can install.
+// nothing else is going on and this Mac has known that exact version for at least 24 hours, without asking. It uses
+// the same signed self-update path as a confirmed click. While that opt-in is in effect, a release it will install is
+// not announced as "available": the reopened Patched posts one "Patched was updated" notification instead. Nothing else in this file can install.
 
 // MARK: Seams
 
@@ -50,6 +51,9 @@ public struct AvailableUpdate: Hashable, Sendable {
     func notify(selfUpdate: SelfUpdate, completion: @escaping @MainActor (Bool) -> Void)
     /// "macOS X is available", or its reminder. Clicking it opens the Updates view only.
     func notify(macOSUpdate: MacOSUpdateNotice, reminder: Bool, completion: @escaping @MainActor (Bool) -> Void)
+    /// "Patched was updated to 0.2.0", posted once by the copy an automatic self-update reopened. Clicking it opens
+    /// the Updates view only.
+    func notify(selfUpdated version: String)
 }
 
 extension UpdateNotifying {
@@ -57,6 +61,8 @@ extension UpdateNotifying {
     public func notify(selfUpdate: SelfUpdate, completion: @escaping @MainActor (Bool) -> Void) { completion(false) }
     /// Notifiers that do not announce macOS updates say nothing.
     public func notify(macOSUpdate: MacOSUpdateNotice, reminder: Bool, completion: @escaping @MainActor (Bool) -> Void) { completion(false) }
+    /// Notifiers that do not announce Patched's own updates say nothing.
+    public func notify(selfUpdated version: String) {}
 }
 
 @MainActor public protocol CancellableToken: AnyObject { func cancel() }
@@ -181,6 +187,7 @@ public enum LoginItemStatus: Equatable, Sendable {
             ]
         }
         enforcement?.start()
+        announceAutomaticSelfUpdate()
         attempt(.launch)
     }
 
@@ -385,11 +392,27 @@ public enum LoginItemStatus: Equatable, Sendable {
         }
     }
 
+    /// This copy was installed by an automatic self-update: say so once. Nothing to click or confirm.
+    private func announceAutomaticSelfUpdate() {
+        guard let automatic, let version = automatic.takeSelfUpdateInstalled(runningVersion: controller.selfRunningVersion) else { return }
+        notifier.notify(selfUpdated: version)
+    }
+
+    /// Whether today's automatic run will install `own` by itself: "Also update Patched itself" is in effect and the
+    /// release has a signed zip with a fingerprint it has not tried before (it installs once its 24 hours are up). Such
+    /// a release is not announced as available; if the attempt fails, the next check announces it as usual.
+    private func automaticSelfUpdateWillInstall(_ own: SelfUpdate) -> Bool {
+        guard let automatic else { return false }
+        automatic.refresh()
+        guard automatic.selfUpdatesEnabled, let fingerprint = own.assets?.fingerprint else { return false }
+        return !automatic.selfUpdateAlreadyAttempted(own.version, fingerprint: fingerprint)
+    }
+
     /// Installs Patched's own release after today's automatic run, at most once per run. Only with "Also update
     /// Patched itself" in effect (with or without automatic app updates), when the release lookup of the check this run came from
     /// answered `.newer` (a failed lookup never falls back to an earlier offer), with a signed zip whose content has a
     /// fingerprint, that exact version and fingerprint known here for at least 24 hours and not tried automatically
-    /// before, and nothing else going on.
+    /// before, and nothing else going on. No click and no confirmation.
     /// Waits only for that lookup to answer; anything else unmet leaves it for the next day's run. Never reached from
     /// a manual Update All or a check.
     private func runAutomaticSelfUpdateIfOwed() {
@@ -472,6 +495,9 @@ public enum LoginItemStatus: Equatable, Sendable {
         let highest = known.max { VersionComparator.compare($0, $1) == .orderedAscending }
         if let highest, !VersionComparator.isNewer(own.version, than: highest) { return }
         if !shouldNotify { rememberSelf(own.key); return }
+        // Installed without asking at the chosen time; the reopened copy says it was updated. Not remembered, so a
+        // failed attempt is announced by the next check.
+        if automaticSelfUpdateWillInstall(own) { return }
         // A delivery still waiting (e.g. on the first permission prompt) is not posted a second time.
         guard selfVersionInFlight != own.version else { return }
         selfVersionInFlight = own.version

@@ -468,6 +468,17 @@ private struct NoIndex: CaskIndexProviding { func index() async -> Result<CaskIn
         try expect(!source.contains("downloadSelfUpdate") && !source.contains("openSelfUpdateReleaseNotes") && !source.contains("urlOpener"), "scheduler can open the release page")
     }
 
+    check("self update: the \"was updated\" notification only opens Updates, has no button and names the version") {
+        let id = SystemUpdateNotifier.selfUpdatedIdentifier
+        try expect(SystemUpdateNotifier.route(requestIdentifier: id, actionIdentifier: UNNotificationDefaultActionIdentifier) == .openUpdates, "body tap")
+        for action in [SystemUpdateNotifier.updateAllActionIdentifier, SystemUpdateNotifier.selfUpdateActionIdentifier, UNNotificationDismissActionIdentifier] {
+            try expect(SystemUpdateNotifier.route(requestIdentifier: id, actionIdentifier: action) == nil, "\(action) on it")
+        }
+        try expect(Set([id, SystemUpdateNotifier.selfUpdateIdentifier, SystemUpdateNotifier.requestIdentifier,
+                        SystemUpdateNotifier.summaryIdentifier, SystemUpdateNotifier.macOSUpdateIdentifier]).count == 5, "shares an identifier")
+        try expect(SystemUpdateNotifier.selfUpdatedTitle("0.7.0") == "Patched was updated to 0.7.0", "title: \(SystemUpdateNotifier.selfUpdatedTitle("0.7.0"))")
+    }
+
     check("self update: the live wiring makes no request under the tripwire, and one per check without it") {
         let root = try selfTempRoot(); defer { try? FileManager.default.removeItem(atPath: root) }
         try Data(#"{"version":1,"apps":[]}"#.utf8).write(to: URL(fileURLWithPath: root + "/catalogue.json"))

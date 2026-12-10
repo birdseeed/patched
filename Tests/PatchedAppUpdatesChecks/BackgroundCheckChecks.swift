@@ -60,6 +60,9 @@ import PatchedShell
         postedSelf.append(selfUpdate)
         if holdSelf { heldSelf.append(completion) } else { completion(delivers) }
     }
+    /// "Patched was updated" announcements, by version.
+    var postedSelfUpdated: [String] = []
+    func notify(selfUpdated version: String) { postedSelfUpdated.append(version) }
 }
 @MainActor final class FakeStore: BackgroundCheckStoring {
     var lastCheck: Date?

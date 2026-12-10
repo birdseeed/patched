@@ -11,6 +11,9 @@ import UserNotifications
     /// The "Patched X is available" notification. Clicking it opens Updates. When the release can be installed
     /// it has one button, Update…, which opens Updates and asks for confirmation; it never installs by itself.
     nonisolated public static let selfUpdateIdentifier = "im.patched.self-update"
+    /// "Patched was updated to X", posted once by the copy an automatic self-update reopened. Clicking it opens
+    /// Updates; it has no buttons.
+    nonisolated public static let selfUpdatedIdentifier = "im.patched.self-updated"
     /// "macOS X is available" and its reminders. Clicking it opens Updates; it has no buttons and installs nothing.
     nonisolated public static let macOSUpdateIdentifier = "im.patched.macos-update"
     nonisolated public static let categoryIdentifier = "im.patched.updates-available.category"
@@ -44,7 +47,8 @@ import UserNotifications
     /// Anything else is ignored.
     nonisolated public static func route(requestIdentifier: String, actionIdentifier: String) -> Route? {
         if requestIdentifier == Self.requestIdentifier || requestIdentifier == Self.summaryIdentifier
-            || requestIdentifier == Self.selfUpdateIdentifier || requestIdentifier == Self.macOSUpdateIdentifier,
+            || requestIdentifier == Self.selfUpdateIdentifier || requestIdentifier == Self.macOSUpdateIdentifier
+            || requestIdentifier == Self.selfUpdatedIdentifier,
            actionIdentifier == UNNotificationDefaultActionIdentifier { return .openUpdates }
         if requestIdentifier == Self.requestIdentifier, actionIdentifier == Self.updateAllActionIdentifier { return .updateAll }
         if requestIdentifier == Self.selfUpdateIdentifier, actionIdentifier == Self.selfUpdateActionIdentifier { return .selfUpdate }
@@ -153,6 +157,19 @@ import UserNotifications
         if selfUpdate.assets != nil { content.categoryIdentifier = Self.selfUpdateCategoryIdentifier }
         post(content, identifier: Self.selfUpdateIdentifier, completion: completion)
     }
+
+    public func notify(selfUpdated version: String) {
+        guard runsFromAppBundle else { return }
+        activate()
+        let content = UNMutableNotificationContent()
+        content.title = Self.selfUpdatedTitle(version)
+        content.body = Self.selfUpdatedBody
+        content.threadIdentifier = Self.selfUpdateIdentifier
+        post(content, identifier: Self.selfUpdatedIdentifier) { _ in }
+    }
+
+    nonisolated public static func selfUpdatedTitle(_ version: String) -> String { String(localized: "Patched was updated to \(version)") }
+    nonisolated public static let selfUpdatedBody = String(localized: "Patched installed its new version automatically at your chosen time.")
 
     public func notify(macOSUpdate notice: MacOSUpdateNotice, reminder: Bool, completion: @escaping @MainActor (Bool) -> Void) {
         guard runsFromAppBundle else { completion(false); return }
