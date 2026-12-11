@@ -23,6 +23,8 @@ import UpdateSources
     public let macOSReminders: MacOSReminderSettings
     /// "Keep backups", default "Until the app's next update".
     public let backupRetention: BackupRetentionSettings
+    /// "Wait before installing new versions", default 1 day.
+    public let updateWait: AppUpdateWaitSettings
     let backgroundChecks: UpdateCheckScheduler?
     /// Enforced updates for open apps and their question window. nil for a fixture session.
     public let enforcedUpdates: EnforcedUpdates?
@@ -62,6 +64,9 @@ import UpdateSources
         let retention = BackupRetentionSettings.system()
         backupRetention = retention
         live.backupRetention = retention
+        let wait = AppUpdateWaitSettings.system()
+        updateWait = wait
+        live.updateWait = wait
         // Nothing is observed until the schedule starts; the question window opens only when there is a question.
         let enforced = EnforcedUpdates.system(controller: live, settings: automatic, summaryNotifier: notifier)
         enforcedUpdates = enforced
@@ -88,7 +93,8 @@ import UpdateSources
         appUpdates: AppUpdatesController? = nil, urlOpener: (any ExternalURLOpening)? = nil,
         notificationStatus: NotificationStatusController? = nil, selfService: SelfServiceController? = nil,
         automaticUpdates: AutomaticUpdateSettings? = nil, macOSReminders: MacOSReminderSettings? = nil,
-        enforcedUpdates: EnforcedUpdates? = nil, backupRetention: BackupRetentionSettings? = nil) {
+        enforcedUpdates: EnforcedUpdates? = nil, backupRetention: BackupRetentionSettings? = nil,
+        updateWait: AppUpdateWaitSettings? = nil) {
         let setup = firstRun ?? NativeFirstRunController(navigation: navigation, completion: MemorySetupCompletion(completed: true))
         precondition(setup.navigation === navigation, "Testing first-run owners must match the session")
         self.navigation = navigation
@@ -111,6 +117,8 @@ import UpdateSources
         self.macOSReminders = macOSReminders ?? MacOSReminderSettings(store: MemoryMacOSReminderStore())
         self.backupRetention = backupRetention ?? BackupRetentionSettings(store: MemoryBackupRetentionStore())
         if let backupRetention { self.appUpdates.backupRetention = backupRetention }
+        self.updateWait = updateWait ?? AppUpdateWaitSettings(store: MemoryAppUpdateWaitStore(), managed: ManagedPreferences(reader: NoManagedPreferences()))
+        if let updateWait { self.appUpdates.updateWait = updateWait }
         self.backgroundChecks = nil
         self.enforcedUpdates = enforcedUpdates
         self.enforcedUpdatesWindow = nil
@@ -173,7 +181,7 @@ public struct NativeClientRootView: View {
 
     private var shell: some View {
         OpensSettings { openSettings in
-            ShellView(navigation: session.navigation, openSettings: openSettings,
+            ShellView(navigation: session.navigation, openSettings: openSettings, version: NativeClientSession.appVersion,
                 destinationContent: { destination in AnyView(destinationView(destination)) })
         }
             .frame(minWidth: 680, minHeight: 520)

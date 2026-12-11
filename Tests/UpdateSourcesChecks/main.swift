@@ -1622,6 +1622,7 @@ registerMacOSUpdateChecks()
 // MARK: Curated catalogue (CuratedCatalogueChecks.swift)
 
 registerCuratedCatalogueChecks()
+registerSecurityFixChecks()
 
 // MARK: Major upgrades (MajorUpgradeChecks.swift)
 

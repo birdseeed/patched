@@ -53,8 +53,8 @@ Create a local release archive, checksum and signature with:
 
 ```sh
 /bin/bash scripts/release.sh
-(cd dist && shasum -a 256 -c Patched-0.6.4.zip.sha256)
-(cd dist && shasum -a 256 -c Patched-0.6.4.dmg.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.5.zip.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.5.dmg.sha256)
 ```
 
 This produces `dist/Patched-<version>.zip`, `.zip.sha256` and `.zip.sig`, and a
@@ -194,14 +194,15 @@ credentials or installs the app or a real LaunchAgent.
 ## Release checklist
 
 Work through these in order for every release. `X` is the new version, for
-example `0.6.4`.
+example `0.6.5`.
 
 1. **Bump the version.** Set `VERSION` to `X` and update the version in the
    `dist/Patched-X.*` paths in this README. Commit on a `release/X` branch.
-2. **Sign the catalogue, if it changed.** If `catalogue/catalogue.json` changed
-   since the last release, bump its `serial` (and `expires` if it is close), then
-   run `/bin/bash scripts/sign-catalogue.sh` and commit `catalogue.json` and
-   `catalogue.json.sig` together. Patched never accepts a lower serial.
+2. **Sign the catalogue, if it changed.** If `catalogue/catalogue.json` or
+   `catalogue/security-fixes.json` changed since the last release, bump that
+   file's `serial` (and `expires` if it is close), then run
+   `/bin/bash scripts/sign-catalogue.sh` (it signs both) and commit each file
+   with its `.sig`. Patched never accepts a lower serial.
 3. **Verify.** Run `./scripts/verify.sh` and get it green. Run it on its own, not
    alongside another verify: parallel runs cause false Vision failures.
 4. **Build, sign and notarise:**
@@ -216,12 +217,18 @@ example `0.6.4`.
    `.dmg.sha256`. Check them with `shasum -a 256 -c` as shown above.
 5. **Merge `release/X` into `main`** in this repository.
 6. **Export to the public repository.** Clone `birdseeed/patched` fresh, then
-   run `scripts/export-public.sh <release commit> <dest-dir>` from this
-   repository and copy the exported tree over the clone. The export needs the
+   run `RELEASE_TAG=vX scripts/export-public.sh <release commit> <dest-dir>`
+   (with `PUBLIC_AUTHOR` set) from this repository and copy the exported tree
+   over the clone. The export refuses to run unless the exported `VERSION` is
+   `X`, so the public source always names the release it backs. The export needs the
    gitignored `scripts/scan-internal.local`; add any new, deliberate public
    strings to `scripts/scan-internal.allow`. Commit as `Release X: <summary>`
    and push to `main`.
-7. **GitHub release.** Create `vX` on `birdseeed/patched` with all five `dist`
+7. **GitHub release.** First run
+   `scripts/check-release-version.sh vX <public clone>`: it fails unless this
+   repository's `VERSION`, the public clone's `VERSION`, its `Release X:`
+   commit and the five `dist` assets all match `vX`. Do not create the release
+   until it passes. Then create `vX` on `birdseeed/patched` with all five `dist`
    assets and the release notes, and mark it as latest. The notes' Update
    section starts "Patched will offer this update in its menu." with no
    version qualifier: everyone is on a self-updating version (Andy,
@@ -229,7 +236,11 @@ example `0.6.4`.
    other reference to older versions.
 8. **Homebrew.** In `birdseeed/homebrew-patched`, set `version` and `sha256`
    (of the `.dmg`) in `Casks/patched.rb`, then commit and push.
-9. **Update patched.im.** The site source is the private website repository. Follow the
+9. **Update patched.im.** First switch on the website's self-hosted GitHub
+   Actions runner, which powers itself off when idle, so the PR's checks don't
+   sit queued: start it from Andy's Mac with the command in the website
+   repository's `AGENTS.md`, then confirm the checks start on the PR.
+   The site source is the private website repository. Follow the
    "Releasing a new Patched version" steps in its `AGENTS.md`: version, release
    notes, features copy, download URL in `worker/index.mjs`, disk image size and
    sitemap dates. Run `npm test` and `python3 -m unittest scripts.test_closure`,
@@ -237,8 +248,36 @@ example `0.6.4`.
    (`patched-im-website`). After the deploy, run `npm run indexnow`.
 10. **Check it is live:**
     - `https://github.com/birdseeed/patched/releases/latest` points at `vX`.
-    - The raw `catalogue/catalogue.json` and `.sig` on the public `main` match
-      the signed copies.
+    - The raw `catalogue/catalogue.json`, `catalogue/security-fixes.json` and
+      their `.sig` files on the public `main` match the signed copies.
     - `brew info --cask birdseeed/patched/patched` shows `X`.
     - `https://patched.im` shows `X`, and `https://patched.im/download` redirects
       to the `vX` disk image and returns 200.
+11. **Post on LinkedIn.** Post a release announcement on the Patched LinkedIn
+    company page (as the page, not a personal profile): what changed in plain
+    words, and a link to `https://patched.im/releases`. Same rule as the
+    release notes: no references to older versions. If the release changes
+    what Patched is or does, update the page's tagline and About too.
+
+## Flagging a security fix
+
+Patched waits before Update All and automatic updates install a new version of
+an app (Settings › Updates › "Wait before installing new versions", 1 day by
+default; organisations set `AppUpdateWaitDays`). A release listed in
+`catalogue/security-fixes.json` skips that wait, as does one the developer
+marks `sparkle:criticalUpdate` in their feed. Only list a release once its fix
+is confirmed (the developer's security notes or a CVE), not on a hunch.
+
+1. Add an entry to `fixes`: `bundleID`, `fixedIn` (the first version with the
+   fix, as the app shows it) and a `note` naming the CVE or advisory. Updates
+   to `fixedIn` or later, from a version below it, then install without
+   waiting.
+2. Bump `serial` (and `expires` if it is close), run
+   `/bin/bash scripts/sign-catalogue.sh`, then `./scripts/verify.sh`.
+3. Merge to `main` here, then copy `catalogue/security-fixes.json` and its
+   `.sig` to the public repository's `main` (no release needed). Copies of
+   Patched pick it up within 3 hours.
+
+Never add a `security` or similar key to `catalogue/catalogue.json`: its
+decoder refuses unknown keys, so every released copy of Patched would reject
+the whole catalogue.

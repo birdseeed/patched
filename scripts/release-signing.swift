@@ -4,13 +4,16 @@
 //   release-signing verify <zip> <sig> <pubkey>  exit 0 only if the signature verifies
 //   release-signing sign-catalogue <json> <sig-out>         private key on stdin; signs the curated catalogue
 //   release-signing verify-catalogue <json> <sig> <pubkey>  exit 0 only if the catalogue signature verifies
+//   release-signing sign-security-fixes <json> <sig-out>         the same, for the security fix list
+//   release-signing verify-security-fixes <json> <sig> <pubkey>  the same, for the security fix list
 //   release-signing public-key                   private key on stdin, its public key on stdout
 //   release-signing generate-test-key            a new throwaway private key on stdout (checks only)
 //
 // The private key is only ever read from stdin and never printed, logged or written anywhere. The .sig
 // file is the 64-byte signature in base64 on one line, which is what Patched's SelfUpdater reads.
 // A catalogue signature covers "patched-catalogue-v1\n" followed by the file's bytes (CuratedCatalogue.signingContext),
-// so it can never pass as a release signature, nor a release signature as a catalogue one.
+// so it can never pass as a release signature, nor a release signature as a catalogue one. A security fix list
+// signature covers "patched-security-fixes-v1\n" (SecurityFixList.signingContext) in the same way.
 import Foundation
 import CryptoKit
 import Darwin
@@ -40,22 +43,30 @@ func readArchive(_ path: String) -> Data {
 }
 
 let catalogueContext = Data("patched-catalogue-v1\n".utf8)
+let securityFixesContext = Data("patched-security-fixes-v1\n".utf8)
+/// The context a command signs or verifies with: none for a release archive.
+func context(_ command: String) -> Data {
+    switch command {
+    case "sign-catalogue", "verify-catalogue": return catalogueContext
+    case "sign-security-fixes", "verify-security-fixes": return securityFixesContext
+    default: return Data()
+    }
+}
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 switch arguments.first {
-case "sign"?, "sign-catalogue"?:
-    let catalogue = arguments.first == "sign-catalogue"
-    guard arguments.count == 3 else { fail(catalogue ? "usage: sign-catalogue <json> <sig-out>" : "usage: sign <zip> <sig-out>", 2) }
+case "sign"?, "sign-catalogue"?, "sign-security-fixes"?:
+    let isJSON = arguments[0] != "sign"
+    guard arguments.count == 3 else { fail(isJSON ? "usage: \(arguments[0]) <json> <sig-out>" : "usage: sign <zip> <sig-out>", 2) }
     let key = readPrivateKey()
-    let archive = catalogue ? catalogueContext + readArchive(arguments[1]) : readArchive(arguments[1])
+    let archive = context(arguments[0]) + readArchive(arguments[1])
     guard let signature = try? key.signature(for: archive) else { fail("signing failed") }
     let line = Data((signature.base64EncodedString() + "\n").utf8)
     let fd = open(arguments[2], O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
     guard fd >= 0 else { fail("cannot create \(arguments[2])") }
     let written = line.withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) }
     guard written == line.count, fsync(fd) == 0, close(fd) == 0 else { fail("cannot write \(arguments[2])") }
-case "verify"?, "verify-catalogue"?:
-    let catalogue = arguments.first == "verify-catalogue"
+case "verify"?, "verify-catalogue"?, "verify-security-fixes"?:
     guard arguments.count == 4 else { fail("usage: \(arguments[0]) <file> <sig> <public-key-base64>", 2) }
     guard let keyBytes = Data(base64Encoded: arguments[3]), keyBytes.count == 32,
           let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: keyBytes) else { fail("malformed public key") }
@@ -67,7 +78,7 @@ case "verify"?, "verify-catalogue"?:
           let signature = Data(base64Encoded: String(text.dropLast())), signature.count == 64 else {
         fail("\(arguments[2]) is not one line holding a base64 64-byte signature")
     }
-    let signed = catalogue ? catalogueContext + readArchive(arguments[1]) : readArchive(arguments[1])
+    let signed = context(arguments[0]) + readArchive(arguments[1])
     guard publicKey.isValidSignature(signature, for: signed) else {
         fail("the signature does not verify against public key \(arguments[3])")
     }
@@ -79,5 +90,5 @@ case "generate-test-key"?:
     guard arguments.count == 1 else { fail("usage: generate-test-key", 2) }
     print(Curve25519.Signing.PrivateKey().rawRepresentation.base64EncodedString())
 default:
-    fail("usage: release-signing sign|verify|sign-catalogue|verify-catalogue|public-key|generate-test-key", 2)
+    fail("usage: release-signing sign|verify|sign-catalogue|verify-catalogue|sign-security-fixes|verify-security-fixes|public-key|generate-test-key", 2)
 }

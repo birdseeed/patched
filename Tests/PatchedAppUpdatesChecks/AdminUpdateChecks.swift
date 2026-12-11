@@ -326,6 +326,6 @@ final class AdminBox: @unchecked Sendable {
         }
         // In the controller, Update All passes `admin: false`.
         let controller = try String(contentsOfFile: sources.path + "/PatchedClient/AppUpdatesController.swift", encoding: .utf8)
-        try expect(controller.contains("performUpdate(path: path, quit: false, interactive: false, admin: false, onlyKeys: keys)"), "Update All may pass consent")
+        try expect(controller.contains("performUpdate(path: path, quit: false, interactive: false, admin: false, onlyKeys: keys, respectWait: true)"), "Update All may pass consent")
     }
 }

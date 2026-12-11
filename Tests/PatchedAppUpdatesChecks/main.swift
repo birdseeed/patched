@@ -822,6 +822,7 @@ registerHistoryRenderChecks()
 registerHistoryExportChecks()
 registerWhatsNewChecks()
 registerUpgradeChecks()
+registerUpdateWaitChecks()
 
 var failures = 0
 for (name, action) in cases {

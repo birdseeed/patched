@@ -267,6 +267,23 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     /// Set only on Patched's own row when a newer Patched release has been announced. Notify-only: the row
     /// stays a no-source row, so it is never installable and never part of Update All.
     public internal(set) var selfUpdateVersion: String?
+    /// The update on offer is new, and Update All and automatic updates leave it alone until then (see
+    /// `AppUpdateWait`). The row's own Update Now still installs it. nil: it does not wait.
+    public internal(set) var waitingUntil: Date?
+    /// The update skips the wait: the developer marks it critical, or it is a known security fix.
+    public internal(set) var fastLane: AppUpdateFastLane?
+    /// An update Update All and automatic updates are still waiting to install.
+    public var isWaiting: Bool { waitingUntil != nil && status == .updateAvailable }
+    /// "New version. Update All and automatic updates wait until 12 Dec, 14:36. …" for a waiting row.
+    public func waitText(locale: Locale = .current, timeZone: TimeZone = .current) -> String? {
+        guard isWaiting, let waitingUntil else { return nil }
+        let when = Self.waitDateText(waitingUntil, locale: locale, timeZone: timeZone)
+        return String(localized: "New version. Update All and automatic updates wait until \(when). Update Now installs it straight away.")
+    }
+    /// "12 Dec, 14:36", in the user's locale.
+    static func waitDateText(_ date: Date, locale: Locale = .current, timeZone: TimeZone = .current) -> String {
+        date.formatted(Date.FormatStyle(locale: locale, timeZone: timeZone).day().month(.abbreviated).hour().minute())
+    }
 
     /// "Downloading 12.3 of 48.0 MB", String(localized: "Verifying…") or String(localized: "Installing…") while an update runs; nil before it reports anything.
     public var progressText: String? {
@@ -314,6 +331,7 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     var isAutomaticallyInstallable: Bool {
         status == .updateAvailable && privilege == .standard && !needsManualAdmin && !isPatchedItself && !isIgnored
             && !isAppStoreUpdate && !isHiddenBackgroundHelper && outcome?.installable == true && !isMajorUpgrade
+            && waitingUntil == nil
     }
     /// Patched's own row: it is never hidden from the lists.
     var isPatchedItself: Bool { bundleID == NoSourceReason.patchedBundleID || outcome?.noSourceReason == .thisApp }
@@ -328,6 +346,8 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
         switch privilege {
         // The ellipsis: a confirmation follows.
         case .standard where isMajorUpgrade: return String(localized: "Upgrade…")
+        // Update All and automatic updates are waiting; this click doesn't.
+        case .standard where isWaiting: return String(localized: "Update Now")
         case .standard: return String(localized: "Update")
         case .admin: return String(localized: "Update (admin)")
         case .installer: return String(localized: "Update (installer)")
@@ -354,6 +374,7 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
         }
         if needsManualAdmin || privilege == .admin || privilege == .vendorPackage { return String(localized: "Needs admin") }
         if isMajorUpgrade { return String(localized: "Upgrade") }
+        if isWaiting { return String(localized: "Waiting") }
         return nil
     }
     public var openAppActionTitle: String { String(localized: "Open \(name)") }
@@ -712,6 +733,14 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     var onMacOSLookupFinished: (() -> Void)?
     /// The "Keep backups" choice. nil (fixtures, `inert()`): the default, which never deletes a backup on its own.
     public var backupRetention: BackupRetentionSettings?
+    /// "Wait before installing new versions". nil (fixtures, `inert()`): nothing waits, as before the setting existed.
+    public var updateWait: AppUpdateWaitSettings?
+    /// The clock the wait is measured on. Tests replace it.
+    @_spi(Testing) public var updateWaitNow: () -> Date = { Date() }
+    /// Patched's signed list of security fixes, read once per check. nil: none (fixtures, and under the test tripwire).
+    @_spi(Testing) public var securityFixes: (any SecurityFixProviding)?
+    /// The list the last check read. Empty until then.
+    @_spi(Testing) public private(set) var securityFixList: SecurityFixList = .empty
     /// What the backups folder holds, as last read by `refreshBackupUsage()`. nil until first read.
     @Published public private(set) var backupUsage: BackupUsage?
     /// Why the last Delete Backups left something behind. nil after a clean delete.
@@ -868,6 +897,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             !RealStateTripwire.isActive && !WorkspaceRunningApps().runningInstances(bundleID: bundleID, path: path).isEmpty
         }
         controller.macOSHiding = DefaultsMacOSUpdateHiding()
+        // The signed security fix list: never under the test tripwire, which keeps checks off the network and real caches.
+        if !RealStateTripwire.isActive { controller.securityFixes = SecurityFixProvider(fetcher: fetcher) }
         // Patched's own release lookup: never under the test tripwire, and only for an installed build that
         // knows its version.
         if let runningVersion, !RealStateTripwire.isActive {
@@ -915,7 +946,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     public var updatableRows: [AppUpdateRow] {
         let ignored = ignoredBundleIDs
         return rows.filter { canUpdate($0) && $0.privilege == .standard && !$0.needsManualAdmin && !$0.isMajorUpgrade
-            && !($0.bundleID.map(ignored.contains) ?? false) }
+            && !$0.isWaiting && !($0.bundleID.map(ignored.contains) ?? false) }
     }
     /// Bundle IDs the catalogue ignores: another copy of the same app is never updated or opened in the App Store either.
     private var ignoredBundleIDs: Set<String> { Set(rows.filter(\.isIgnored).compactMap(\.bundleID)) }
@@ -969,7 +1000,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     public var updateAllCount: Int {
         (phase == .checking && hasChecked ? rowsBeforeCheck : rows).filter {
             $0.status == .updateAvailable && $0.privilege == .standard && !$0.needsManualAdmin && $0.outcome?.installable == true
-                && !$0.isMajorUpgrade
+                && !$0.isMajorUpgrade && !$0.isWaiting
         }.count
     }
     /// Apps with an update waiting, App Store ones included: the menu-bar badge. While a check runs this keeps showing
@@ -1012,7 +1043,10 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         let scanApps = scanApps, checkApps = checkApps
         startSelfLookup(generation: mine)
         startMacOSLookup(generation: mine)
+        // Read beside the app checks; the rows need it, so it is awaited before they are built.
+        let fixesTask = securityFixes.map { provider in Task.detached { await provider.securityFixes() } }
         checkTask = Task { [weak self] in
+            defer { fixesTask?.cancel() }
             let scanned = await Self.background { await scanApps() }
             guard let self, self.isCurrentCheck(mine) else { return }
             // A hidden (ignored) app is never looked up, so it keeps its Hidden row while the check runs instead
@@ -1034,6 +1068,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                 self.dropQueuedUpdateAll()
                 return
             }
+            if let fixesTask { self.securityFixList = await fixesTask.value }
             guard self.isCurrentCheck(mine) else { return }
             let icons = Dictionary(scanned.map { ($0.app.path, $0.icon) }, uniquingKeysWith: { first, _ in first })
             let previous = Dictionary(self.rowsBeforeCheck.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
@@ -1053,6 +1088,9 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                 return self.makeRow(outcome, icon: icons[outcome.app.path] ?? nil)
             }
             self.lastCheckNetworkRefused = refusedOnNetwork; self.lastCheckNetworked = networked
+            // Rows kept from an earlier check (offline) keep their offers, so their sightings stay too.
+            self.updateWait?.keepSightings(only: Set(self.rows.compactMap { $0.outcome.flatMap(Self.updateKey) }))
+            self.refreshUpdateWaits()
             self.hasChecked = true
             self.lastCheckedAt = Date()
             self.phase = .idle
@@ -1455,6 +1493,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         // it is still skipped here, never quit. The question comes afterwards (`EnforcedUpdates`).
         let enforceOpen = enforceOpen && automatic
         updateAllInvocations += 1
+        // A wait may have ended since the last check: count it now, so the run installs what is due.
+        refreshUpdateWaits()
         var candidates = updatableRows
         // The automatic run is narrower than Update All: plain installs only. It never opens the App Store, and
         // it names its exclusions again here so they hold even if `updatableRows` ever changes.
@@ -1465,9 +1505,11 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         // the installable updates have run. With nothing installable, that is all it does.
         let storeAtStart = automatic ? 0 : scopedAppStoreCount(keys)
         let trigger: HistoryRun.Trigger = automatic ? .scheduled : .updateAll
+        // New versions this run leaves for later, named in its history line (not for a notification's narrower run).
+        let waitingNote = keys == nil ? Self.waitingNote(rows.filter(\.isWaiting).count) : nil
         // A scheduled run with nothing it may install is still a run: "Checked 12 apps, all up to date".
         if automatic, paths.isEmpty, !isWorking, phase == .idle, !installBlocked {
-            recordRun(beginRun(), trigger: .scheduled, items: [])
+            recordRun(beginRun(), trigger: .scheduled, items: [], note: waitingNote)
         }
         guard !paths.isEmpty || storeAtStart > 0, !isWorking, phase == .idle, !installBlocked else { return false }
         stopRequested = false
@@ -1503,7 +1545,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                 let before = self.row(id: path)
                 // Never with admin rights: rows that need them are not in `updatableRows`, and one that turns
                 // out to need them is skipped (and marked String(localized: "Update (admin)") when admin updates are on).
-                let step = await self.performUpdate(path: path, quit: false, interactive: false, admin: false, onlyKeys: keys)
+                let step = await self.performUpdate(path: path, quit: false, interactive: false, admin: false, onlyKeys: keys, respectWait: true)
                 var item = self.historyItem(path: path, before: before, step)
                 if enforceOpen, step == .skippedRunning {
                     item = HistoryItem(name: item.name, bundleID: item.bundleID, oldVersion: item.oldVersion, newVersion: nil,
@@ -1538,6 +1580,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             if self.stopRequested { openPaths = [] }
             var note: String?
             if stopped > 0 { note = String(localized: "\(stopped) not attempted after Stop") }
+            if let waitingNote { note = [note, waitingNote].compactMap { $0 }.joined(separator: ", ") }
             if store > 0 { note = [note, String(localized: "opened the App Store for \(store)")].compactMap { $0 }.joined(separator: ", ") }
             if storeFailed > 0 { note = [note, String(localized: "couldn't open the App Store")].compactMap { $0 }.joined(separator: ", ") }
             // Recorded before `onFinished`, so a summary notification can point at this run.
@@ -2080,7 +2123,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// `allowUpgrade`: only a confirmed click on one row may install a major upgrade. Everything else (Update All, an
     /// automatic run, a notification) leaves an offer that has become a major upgrade since the last check.
     private func performUpdate(path: String, quit: Bool, interactive: Bool, admin: Bool, onlyKeys: Set<String>? = nil,
-                               cancellable: Bool = false, allowUpgrade: Bool = false) async -> StepResult {
+                               cancellable: Bool = false, allowUpgrade: Bool = false, respectWait: Bool = false) async -> StepResult {
         stepInfo[path] = nil
         guard let shown = row(id: path), shown.outcome != nil else { return .failed }
         let quitsWhenReady = quit && shown.bundleID.map { appIsRunning($0, path) } == true
@@ -2107,6 +2150,18 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                 row.result = .init(kind: .info, text: String(localized: "\(shown.name) changed since the last check, so nothing was installed."))
                 replace(row)
                 return onlyKeys == nil ? .failed : .changed
+            }
+            // Update All and automatic updates: a newer version that turned up since the check starts its own wait.
+            if respectWait {
+                var row = makeRow(fresh, icon: shown.icon)
+                if let until = row.waitingUntil {
+                    row.rollbackVersion = shown.rollbackVersion
+                    row.rollbackUnsupported = shown.rollbackUnsupported
+                    let when = AppUpdateRow.waitDateText(until)
+                    row.result = .init(kind: .info, text: String(localized: "\(shown.name) has a newer version since the last check, so it waits until \(when)."))
+                    replace(row)
+                    return .changed
+                }
             }
             outcome = fresh
             mutate(path) { $0.outcome = fresh }
@@ -2466,7 +2521,43 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         var row = Self.makeRow(outcome, icon: icon, adminUpdates: adminUpdatesEnabled, packageUpdates: packageUpdatesEnabled,
                                needsAdmin: needsAdminPaths.contains(outcome.app.path))
         if outcome.noSourceReason == .thisApp { row.selfUpdateVersion = selfUpdate?.version }
+        applyUpdateWait(&row, now: updateWaitNow())
         return row
+    }
+
+    /// Sets the row's wait and fast lane. Only an update Update All could install waits; the sighting is recorded
+    /// for it whatever the setting, so turning the wait on later counts from when the version was first seen.
+    private func applyUpdateWait(_ row: inout AppUpdateRow, now: Date) {
+        row.waitingUntil = nil; row.fastLane = nil
+        guard row.status == .updateAvailable, row.privilege == .standard, !row.needsManualAdmin, !row.isMajorUpgrade,
+              let outcome = row.outcome, outcome.installable, case .updateAvailable(let offer) = outcome.result,
+              let key = Self.updateKey(outcome) else { return }
+        if offer.critical { row.fastLane = .critical }
+        else if securityFixList.isSecurityFix(bundleID: outcome.app.bundleID, installed: outcome.app.shortVersion,
+                                              offered: offer.displayVersion) { row.fastLane = .securityFix }
+        guard let wait = updateWait else { return }
+        let firstSeen = wait.firstSeen(key, now: now)
+        guard row.fastLane == nil, wait.days > 0 else { return }
+        let ends = AppUpdateWaitRule.waitEnds(firstSeen: firstSeen, days: wait.days)
+        if ends > now { row.waitingUntil = ends }
+    }
+
+    /// "1 new version waiting" for a run's history line; nil for none.
+    nonisolated static func waitingNote(_ count: Int) -> String? {
+        switch count {
+        case 0: return nil
+        case 1: return String(localized: "1 new version waiting")
+        default: return String(localized: "\(count) new versions waiting")
+        }
+    }
+
+    /// Works out every row's wait again: time has passed, or the setting changed.
+    public func refreshUpdateWaits() {
+        updateWait?.refresh()
+        let now = updateWaitNow()
+        var updated = rows
+        for index in updated.indices { applyUpdateWait(&updated[index], now: now) }
+        if updated != rows { rows = updated }
     }
 
     /// For an installable zip/dmg update offer, treats a bundle Patched could not replace itself exactly as if an

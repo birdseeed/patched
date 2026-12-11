@@ -9,16 +9,20 @@ public struct ShellView: View {
     private let destinationLabels: [ShellDestination: String]
     private let destinationContent: (ShellDestination) -> AnyView
     private let openSettings: (() -> Void)?
+    private let version: String?
 
     /// `openSettings`, when given, adds a Settings row under the lower destinations. It opens the app's
     /// standard Settings window (the same one ⌘, opens); it is never a destination and is never selected.
+    /// `version`, when given, is shown as small secondary text ("Version 0.6.4") at the bottom of the sidebar.
     public init(navigation: ShellNavigation,
                 destinationLabels: [ShellDestination: String] = [:],
                 openSettings: (() -> Void)? = nil,
+                version: String? = nil,
                 destinationContent: @escaping (ShellDestination) -> AnyView) {
         self.navigation = navigation
         self.destinationLabels = destinationLabels
         self.openSettings = openSettings
+        self.version = version
         self.destinationContent = destinationContent
     }
     private func destinationLabel(_ destination: ShellDestination) -> String {
@@ -52,6 +56,13 @@ public struct ShellView: View {
                     .accessibilityHint(Text("Opens the Settings window"))
             }
             Spacer(minLength: 0)
+            if let version {
+                Text(verbatim: Self.versionText(version))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .padding(.horizontal, 8).padding(.bottom, 4)
+                    .accessibilityIdentifier("sidebar:version")
+            }
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -66,6 +77,9 @@ public struct ShellView: View {
             }
         }
     }
+
+    /// "Version 0.6.4", at the bottom of the sidebar.
+    public static func versionText(_ version: String) -> String { String(localized: "Version \(version)") }
 
     /// The logo and name above the sidebar list, as many Mac apps show theirs.
     private var brandHeader: some View {

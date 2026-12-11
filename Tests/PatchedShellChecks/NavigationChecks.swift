@@ -162,4 +162,17 @@ import PatchedShell
         let added = try brandBluePixels(with.image, maxX: 190).0 - brandBluePixels(without.image, maxX: 190).0
         try expect(added < 1000, "Settings row added \(added) brand-blue px: drawn as selected")
     }
+    check("render sidebar: a version is drawn at the bottom of the sidebar only when given") {
+        try expect(ShellView.versionText("0.6.4") == "Version 0.6.4", "text: \(ShellView.versionText("0.6.4"))")
+        let without = try render(ShellView(navigation: fixtureNavigation(destination: .updates), openSettings: {},
+            destinationContent: { probe($0.rawValue) }))
+        let with = try render(ShellView(navigation: fixtureNavigation(destination: .updates), openSettings: {}, version: "0.6.4",
+            destinationContent: { probe($0.rawValue) }))
+        try expect(with.png != without.png, "Giving a version drew nothing")
+        let added = try brandBluePixels(with.image, maxX: 190).0 - brandBluePixels(without.image, maxX: 190).0
+        try expect(added < 200, "the version added \(added) brand-blue px: it should be plain secondary text")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let session = try String(contentsOf: root.appendingPathComponent("Sources/PatchedClient/NativeClientSession.swift"), encoding: .utf8)
+        try expect(session.contains("version: NativeClientSession.appVersion"), "The app's sidebar is not given the version")
+    }
 }

@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import UserNotifications
+import UpdateSources
 
 /// What macOS currently allows for Patched's notifications.
 public enum NotificationPermission: Equatable, Sendable { case unknown, notDetermined, denied, allowed }
@@ -60,6 +61,7 @@ public struct SettingsView: View {
     @ObservedObject private var notifications: NotificationStatusController
     @ObservedObject private var macOSReminders: MacOSReminderSettings
     @ObservedObject private var backupRetention: BackupRetentionSettings
+    @ObservedObject private var updateWait: AppUpdateWaitSettings
     /// The controller that measures and deletes backups. nil hides the Backups section.
     private let backups: AppUpdatesController?
     private let openNotificationSettings: () -> Void
@@ -71,11 +73,14 @@ public struct SettingsView: View {
                 automaticUpdates: AutomaticUpdateSettings,
                 macOSReminders: MacOSReminderSettings = MacOSReminderSettings(store: MemoryMacOSReminderStore()),
                 backupRetention: BackupRetentionSettings = BackupRetentionSettings(store: MemoryBackupRetentionStore()),
+                updateWait: AppUpdateWaitSettings = AppUpdateWaitSettings(store: MemoryAppUpdateWaitStore(),
+                                                                          managed: ManagedPreferences(reader: NoManagedPreferences())),
                 backups: AppUpdatesController? = nil,
                 version: String?, openNotificationSettings: @escaping () -> Void,
                 startUninstall: (() -> Void)? = nil) {
         self.automaticUpdates = automaticUpdates
         self.backupRetention = backupRetention
+        self.updateWait = updateWait
         self.backups = backups
         self.macOSReminders = macOSReminders
         self.openAtLogin = openAtLogin
@@ -136,9 +141,12 @@ public struct SettingsView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .background(SettingsWindowTitle(title: pane.title))
-        .onAppear { openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh(); macOSReminders.refresh(); backupRetention.refresh() }
+        .onAppear {
+            openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh(); macOSReminders.refresh(); backupRetention.refresh()
+            updateWait.refresh()
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh()
+            openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh(); updateWait.refresh()
         }
     }
 
@@ -199,6 +207,23 @@ public struct SettingsView: View {
                 }
                 Text(verbatim: Self.automaticDetailText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 Text(verbatim: AutomaticUpdateSettings.selfUpdatesDetailText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Section(header: Text("New versions")) {
+                Picker(selection: Binding(get: { updateWait.days }, set: { value in
+                    updateWait.setDays(value)
+                    // The Updates screen and Update All follow the new choice at once, not only at the next check.
+                    backups?.refreshUpdateWaits()
+                })) {
+                    ForEach(Self.choices(AppUpdateWaitRule.choices, including: updateWait.days), id: \.self) { value in
+                        Text(verbatim: AppUpdateWaitRule.title(value)).tag(value)
+                    }
+                } label: { Text("Wait before installing new versions") }
+                .disabled(updateWait.locked)
+                lockedNote(updateWait.locked)
+                if updateWait.managedValueIgnored {
+                    Text(verbatim: AppUpdateWaitSettings.invalidNote).foregroundStyle(.secondary)
+                }
+                Text(verbatim: AppUpdateWaitSettings.detailText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             Section(header: Text("Open apps")) {
                 // Only while automatic updates are on; off by default.
@@ -341,7 +366,7 @@ public struct NativeClientSettingsView: View {
     public var body: some View {
         SettingsView(openAtLogin: session.openAtLogin, notifications: session.notificationStatus,
                      automaticUpdates: session.automaticUpdates, macOSReminders: session.macOSReminders,
-                     backupRetention: session.backupRetention, backups: session.appUpdates,
+                     backupRetention: session.backupRetention, updateWait: session.updateWait, backups: session.appUpdates,
                      version: NativeClientSession.appVersion, openNotificationSettings: { session.openNotificationSettings() },
                      startUninstall: { Task { await UninstallFlow.system().run() } })
             .frame(width: 640, height: 600)

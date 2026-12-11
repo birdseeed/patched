@@ -342,6 +342,25 @@ while installing is blocked or a confirmation is open, and it does not dismiss o
 runs as root or controls the Mac's MDM, and gains nothing here that they could not do
 directly.
 
+### Waiting before new app versions
+
+Update All and the automatic run leave a new version of an app alone until this Mac has known about that exact
+offer (path, version and build) for `AppUpdateWaitDays` days, 1 by default, 0 to 30 when managed. The first sighting
+is this Mac's own clock at the check that found it; no date from a feed is trusted. A sighting in the future (a clock
+set back) restarts the wait from now rather than holding the update for ever; moving the clock forward shortens it,
+as with any clock-timed wait. Each app is rechecked just before its install, and a version that is newer than the
+one that waited starts its own wait, so a release published minutes before a run is never installed by it. An
+invalid managed value keeps the default wait, locked. The wait never applies to a click on one app (Update Now).
+
+Two signals skip the wait. `sparkle:criticalUpdate` comes from the developer's own feed, which Patched already
+trusts to say what to install (its downloads still pass every check, including the app's pinned EdDSA key); a
+hostile feed could mark a release critical, but it could equally have served that release at any time before this
+setting existed. The security fix list (`catalogue/security-fixes.json`) is trusted like the curated catalogue: an
+Ed25519 signature with the release key over a context of its own (`patched-security-fixes-v1`), so it cannot pass as
+a catalogue or release signature or the other way round, an expiry date, and a serial that never goes down. It can
+only shorten a wait for an app and version it names; it never chooses what is installed or from where. Release notes
+are never read for keywords.
+
 ### Enforced updates for open apps
 
 Off by default, only while automatic updates are on, set by the user ("Make open apps update" in Settings) or by

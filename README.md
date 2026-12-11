@@ -126,6 +126,17 @@ failed offline. Updates it leaves out are announced in the usual "updates availa
 notification. You get one summary notification, only when something was updated, failed or
 was skipped because the app was open. Roll back works as for any update.
 
+"Wait before installing new versions" (Settings › Updates, 1 day unless you change it; off, 1, 3 or 7 days) gives a
+broken release time to be pulled before it reaches your Mac. Update All and automatic updates leave a new version of
+an app alone until this Mac has known about it for that long, timed by its own clock from the check that first found
+that exact version (no date from a feed is used). The row says "New version. Update All and automatic updates wait
+until …", and its button reads **Update Now**: a click on one app never waits. Two signals skip the wait, because they
+come from someone who knows: a release the developer marks critical in their Sparkle feed (`sparkle:criticalUpdate`,
+including one skipped on the way to a newer release), and a release on Patched's signed security fix list
+(`catalogue/security-fixes.json`, signed with the release key like the catalogue and read every few hours). Patched
+does not read release notes for words like "security". A newer version that turns up between a check and the run
+starts its own wait. History notes "2 new versions waiting" on a run that left some for later.
+
 "Make open apps update" (enforced updates, in Settings › Updates, off by default and only while automatic updates
 are on) is for Macs where some apps are open almost all the time, so the daily run would skip them for ever. With it
 on, an open app the run would have updated is asked about instead, in a small Patched window: "Google Chrome needs to
@@ -191,6 +202,7 @@ preference domain (managed preferences). A minimal payload, with a placeholder U
               <key>AutomaticSelfUpdatesEnabled</key><false/>
               <key>OpenAppDeferrals</key><integer>3</integer>
               <key>OpenAppCountdownMinutes</key><integer>10</integer>
+              <key>AppUpdateWaitDays</key><integer>3</integer>
             </dict>
           </dict></array>
         </dict>
@@ -206,6 +218,7 @@ Writing to `/Library/Managed Preferences` by hand is for testing only.
 | `AutomaticSelfUpdatesEnabled` | Boolean | `true` updates Patched itself in the daily run, whether or not automatic app updates are on; `false` never does. |
 | `OpenAppDeferrals` | Integer, 0 to 10 | Enforced updates: how many times an open app's update may be put off before the final countdown. 0 or absent: off, open apps are skipped. Only works while automatic updates are on. |
 | `OpenAppCountdownMinutes` | Integer, 1 to 60 | Length of the final countdown. Default 10. |
+| `AppUpdateWaitDays` | Integer, 0 to 30 | Days Update All and automatic updates wait after a new version of an app is first seen. 0: no wait. Default 1. Critical and listed security releases, and Update Now, never wait. |
 
 A managed value locks that control in Settings with "Set by your organisation". A value of the
 wrong type is not used. For `AutomaticUpdatesEnabled` and `AutomaticSelfUpdatesEnabled` that fails
@@ -216,7 +229,8 @@ to keep Patched updating itself while app updates stay manual. A time that is no
 and `02:00:00` are all refused) is ignored: the user's own time, or 02:00, applies and Settings
 says a managed value was ignored. An invalid `OpenAppDeferrals` or `OpenAppCountdownMinutes` (a string, any number that isn't a whole number,
 a boolean or a number out of range) fails safe the other way, by quitting nothing: enforced updates are off and
-locked, and Settings says the value was ignored. Only values that are forced count, so a plain user default never locks anything.
+locked, and Settings says the value was ignored. An invalid `AppUpdateWaitDays` keeps the default 1-day wait, locked,
+and Settings says so. Only values that are forced count, so a plain user default never locks anything.
 See `THREAT-MODEL.md`, "Automatic updates".
 
 ## History

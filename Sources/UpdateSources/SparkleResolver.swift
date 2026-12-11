@@ -47,6 +47,9 @@ public enum SparkleResolver {
 
         var best: (version: String, offer: UpdateOffer)?
         var insecure: String?
+        let installed = installedBuild ?? installedShortVersion
+        /// Versions of compatible releases the developer marks critical for the installed version.
+        var criticalVersions: [String] = []
         for item in collector.items {
             guard let enclosure = item.enclosure else { continue }
             if item.channel != nil { continue }
@@ -71,6 +74,12 @@ public enum SparkleResolver {
             }
             let build = item.version, short = item.shortVersion
             guard let comparable = build ?? short else { continue }
+            // `sparkle:criticalUpdate` applies to every installed version, or only to those below its `sparkle:version`.
+            if item.critical, item.criticalBelow.map({ below in
+                installed.map { VersionComparator.compare($0, below) == .orderedAscending } ?? true
+            }) ?? true {
+                criticalVersions.append(comparable)
+            }
             guard let urlString = enclosure.url, let url = URL(string: urlString, relativeTo: feed)?.absoluteURL else { continue }
             guard url.isHTTPS else { insecure = urlString; continue }
             let offer = UpdateOffer(
@@ -82,7 +91,17 @@ public enum SparkleResolver {
             if let current = best, VersionComparator.compare(comparable, current.version) != .orderedDescending { continue }
             best = (comparable, offer)
         }
-        if let best { return .success(best.offer) }
+        if var best {
+            // Critical when the chosen release, or any compatible release newer than the installed one and not newer
+            // than the chosen one, is marked critical: skipping a critical release does not make the fix less urgent.
+            let chosen = best.version
+            let critical = criticalVersions.contains { version in
+                VersionComparator.compare(version, chosen) != .orderedDescending
+                    && (installed.map { VersionComparator.compare(version, $0) == .orderedDescending } ?? true)
+            }
+            best.offer.critical = critical
+            return .success(best.offer)
+        }
         if let insecure { return .failure(.insecureDownload(insecure)) }
         return .failure(.noCompatibleItem)
     }
@@ -94,6 +113,10 @@ private struct AppcastItem {
     var minimumUpdateVersion: String?
     var minimumAutoupdateVersion: String?
     var informational = false
+    /// `<sparkle:criticalUpdate>` (directly in the item, or in Sparkle 1's `<sparkle:tags>`).
+    var critical = false
+    /// The criticalUpdate's `sparkle:version`: critical only for installed versions below it. nil: for every version.
+    var criticalBelow: String?
     /// `<sparkle:belowVersion>` entries inside `<sparkle:informationalUpdate>` (at most 16 kept).
     var informationalBelow: [String] = []
     var version, shortVersion, edSignature, minimumSystemVersion, maximumSystemVersion, channel, os, hardwareRequirements: String?
@@ -109,7 +132,7 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
     private func byteCount(_ item: AppcastItem) -> Int {
         [item.enclosure?.url, item.enclosure?.length, item.enclosure?.type, item.version,
          item.shortVersion, item.edSignature, item.minimumSystemVersion, item.maximumSystemVersion,
-         item.minimumUpdateVersion, item.minimumAutoupdateVersion, item.channel, item.os, item.hardwareRequirements]
+         item.minimumUpdateVersion, item.minimumAutoupdateVersion, item.channel, item.os, item.hardwareRequirements, item.criticalBelow]
             .compactMap { $0 }.reduce(0) { $0 + $1.utf8.count } + item.informationalBelow.reduce(0) { $0 + $1.utf8.count }
     }
     private func bounded(_ value: String?) -> String? {
@@ -175,6 +198,11 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
         } else if current != nil {
             if name == "deltas" { deltaDepth += 1 }
             else if deltaDepth == 0, name == "informationalUpdate" { current?.informational = true; inInformational = true }
+            else if deltaDepth == 0, name == "criticalUpdate" {
+                current?.critical = true
+                for (key, value) in attributeDict where local(key) == "version" { current?.criticalBelow = bounded(value) }
+                limitCurrent()
+            }
             // `belowVersion` counts only inside `informationalUpdate`.
             else if deltaDepth == 0, Self.captured.contains(name), name != "belowVersion" || inInformational { capturing = name; text = "" }
         }

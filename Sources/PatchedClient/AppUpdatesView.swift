@@ -181,6 +181,15 @@ private struct AppUpdateRowView: View {
                     }
                 }
                 statusLine
+                // A new version Update All and automatic updates are still waiting on, or why one doesn't wait.
+                if row.activity == .idle, let wait = row.waitText() {
+                    Text(verbatim: wait).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else if row.activity == .idle, row.status == .updateAvailable, let lane = row.fastLane {
+                    Label { Text(verbatim: lane.text) } icon: { Image(systemName: "exclamationmark.shield") }
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if let note = row.recheckNote {
                     Text(verbatim: note).font(.footnote).foregroundStyle(.secondary)
                 }
@@ -277,7 +286,8 @@ private struct AppUpdateRowView: View {
                 Button(action: { controller.update(id: row.id) }) { Text(verbatim: row.updateActionTitle) }
                     .buttonStyle(.borderedProminent)
                     .disabled(!enabled)
-                    .accessibilityLabel(row.isMajorUpgrade ? Text("Upgrade \(row.name)") : Text("Update \(row.name)"))
+                    .accessibilityLabel(row.isMajorUpgrade ? Text("Upgrade \(row.name)")
+                                        : (row.isWaiting ? Text("Update \(row.name) now") : Text("Update \(row.name)")))
             }
             if controller.canCancelUpdate(row) {
                 Button(action: { controller.cancelUpdate(id: row.id) }) { Text("Cancel") }
