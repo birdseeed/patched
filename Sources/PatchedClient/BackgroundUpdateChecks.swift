@@ -835,6 +835,9 @@ extension NativeClientSession {
         wireNotificationActions(openUpdates: openUpdates)
         wireSelfUpdateAction(openUpdates: openUpdates)
         updateNotifier?.activate()
+        // Opt-out admin helper: registered here on the first launch of a version that has one (macOS then asks an
+        // administrator once, in Login Items), and taken away again if the user or their organisation turned it off.
+        adminHelper.reconcile()
         backgroundChecks.start(afterSelfUpdate: SelfRelaunch.pidToAwait(in: CommandLine.arguments) != nil)
     }
 }

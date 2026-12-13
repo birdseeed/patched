@@ -3,6 +3,7 @@ import SwiftUI
 import AppKit
 import PatchedShell
 import UpdateSources
+import UpdateInstaller
 @_spi(Testing) import PatchedClient
 
 @MainActor private final class SettingsOpener: ExternalURLOpening {
@@ -33,7 +34,51 @@ import UpdateSources
     return bytes
 }
 
+/// macOS's behaviour on first registration: register() records the daemon, then throws while approval is pending.
+private final class PendingApprovalRegistration: PrivilegedHelperRegistering, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: PrivilegedHelperStatus = .notRegistered
+    var registers = 0
+    var status: PrivilegedHelperStatus { lock.withLock { current } }
+    func register() throws {
+        lock.withLock { registers += 1; current = .requiresApproval }
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(EPERM))
+    }
+    func unregister() async throws { lock.withLock { current = .notRegistered } }
+    func openLoginItemsSettings() {}
+    func approve() { lock.withLock { current = .enabled } }
+}
+
 @MainActor func registerSettingsChecks() {
+    check("admin helper: a first launch registers it, shows the banner and says Almost on, not an error") {
+        let registration = PendingApprovalRegistration()
+        let defaults = UserDefaults(suiteName: "helper-reconcile-\(UUID().uuidString)")!
+        let controller = AdminHelperController(registration: registration, defaults: defaults,
+                                               preference: { PrivilegedHelperPreference(wanted: true, locked: false) })
+        controller.reconcile()
+        try expect(registration.registers == 1, "registers: \(registration.registers)")
+        try expect(controller.showsBanner, "no Turn On banner while approval is pending")
+        try expect(controller.errorText == nil, "approval pending reported as an error: \(controller.errorText ?? "")")
+        try expect(controller.statusText.hasPrefix("Almost on"), "status text: \(controller.statusText)")
+        controller.reconcile()
+        try expect(registration.registers == 1, "registered again while approval was pending")
+    }
+    check("admin helper: approving it in Login Items clears the banner when Patched comes back, with no relaunch") {
+        let registration = PendingApprovalRegistration()
+        let defaults = UserDefaults(suiteName: "helper-approval-\(UUID().uuidString)")!
+        let controller = AdminHelperController(registration: registration, defaults: defaults,
+                                               preference: { PrivilegedHelperPreference(wanted: true, locked: false) })
+        controller.watchForApproval()
+        controller.reconcile()
+        try expect(controller.showsBanner, "no banner while approval is pending")
+        registration.approve()
+        NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try expect(!controller.showsBanner && controller.isActive, "banner still showing after approval: \(controller.status)")
+        try expect(controller.statusText.hasPrefix("On."), "status text: \(controller.statusText)")
+        let view = code(try source("Sources/PatchedClient/AdminHelper.swift"))
+        try expect(view.contains("Timer.scheduledTimer(withTimeInterval: Self.approvalPollInterval"),
+                   "no periodic look while approval is pending (Patched may stay in front)")
+    }
     check("settings: notification status text covers every permission and never claims an unknown state") {
         let answer = PermissionAnswer(.unknown)
         let status = NotificationStatusController(reader: { deliver in answer.reads += 1; deliver(answer.value) })

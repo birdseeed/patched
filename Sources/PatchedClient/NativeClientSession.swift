@@ -37,6 +37,8 @@ import UpdateSources
     @_spi(Testing) public let urlOpener: any ExternalURLOpening
     /// The once-per-version "You're running Patched X" line on the Updates screen. nil in test sessions.
     public let whatsNew: WhatsNewNotice?
+    /// The privileged helper's switch and approval banner (opt-out; registered at launch).
+    public let adminHelper: AdminHelperController
 
     public init() {
         let resolvedNavigation = ShellNavigation(destination: .updates)
@@ -54,6 +56,7 @@ import UpdateSources
         // Construction touches nothing else real: the login item, notification centre and stored check time
         // are only used once `startBackgroundChecks` runs (from the app) or Settings is shown.
         openAtLogin = OpenAtLoginController.system()
+        adminHelper = AdminHelperController.system()
         notificationStatus = NotificationStatusController.system()
         let notifier = SystemUpdateNotifier.shared
         updateNotifier = notifier
@@ -85,6 +88,8 @@ import UpdateSources
     public func openReleaseNotes() {
         _ = urlOpener.open(Self.appVersion.flatMap(PatchedReleaseNotes.url(for:)) ?? PatchedReleaseNotes.indexURL)
     }
+    /// The Help menu's "User Guide and FAQ": the help page on patched.im.
+    public func openHelpPage() { _ = urlOpener.open(PublicLinks.help) }
     /// The menu's "Show the update question": the panel forward, with keyboard focus. Answers nothing itself.
     public func showUpdateQuestion() { enforcedUpdatesWindow?.bringForwardAndFocus() }
     // Testing-only injection must retain the exact fixture owners. The nil
@@ -112,6 +117,7 @@ import UpdateSources
         self.urlOpener = opener
         self.whatsNew = nil
         self.openAtLogin = OpenAtLoginController(item: UnavailableLoginItem())
+        self.adminHelper = AdminHelperController.unavailable()
         self.notificationStatus = notificationStatus ?? NotificationStatusController(reader: { $0(.unknown) })
         self.automaticUpdates = automaticUpdates ?? AutomaticUpdateSettings(store: MemoryAutomaticUpdateStore(), managed: ManagedPreferences(reader: NoManagedPreferences()))
         self.macOSReminders = macOSReminders ?? MacOSReminderSettings(store: MemoryMacOSReminderStore())
@@ -193,7 +199,8 @@ public struct NativeClientRootView: View {
             AppsListView(controller: session.appUpdates, showUpdate: { session.showUpdate(id: $0) })
                 .frame(minHeight: 440)
         case .updates:
-            AppUpdatesView(controller: session.appUpdates, automaticUpdates: session.automaticUpdates, whatsNew: session.whatsNew)
+            AppUpdatesView(controller: session.appUpdates, automaticUpdates: session.automaticUpdates, whatsNew: session.whatsNew,
+                           adminHelper: session.adminHelper)
                 .frame(minHeight: 440)
         case .available:
             AvailableView(controller: session.selfService)
@@ -283,6 +290,7 @@ public struct NativeClientRootView: View {
     private static func symbol(for link: SupportContent.Link) -> String {
         if link.url == PublicLinks.repository { return "chevron.left.forwardslash.chevron.right" }
         if link.url == PublicLinks.contact { return "envelope" }
+        if link.url == PublicLinks.help { return "book" }
         return "exclamationmark.bubble"
     }
 }

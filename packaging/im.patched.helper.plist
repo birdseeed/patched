@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Patched's privileged helper, registered by the app with SMAppService.daemon(plistName:). Started on demand by
+     its Mach service only; it exits when idle. BundleProgram is relative to Patched.app. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>im.patched.helper</string>
+    <key>BundleProgram</key><string>Contents/MacOS/PatchedHelper</string>
+    <key>MachServices</key>
+    <dict>
+        <key>im.patched.helper</key><true/>
+    </dict>
+    <key>AssociatedBundleIdentifiers</key>
+    <array><string>im.patched.app</string></array>
+    <key>ProcessType</key><string>Background</string>
+</dict>
+</plist>

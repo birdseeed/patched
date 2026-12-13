@@ -110,16 +110,30 @@ public struct UpdateOffer: Sendable, Equatable {
     /// Sparkle feed (`sparkle:criticalUpdate`) for the installed version. Such an update skips the wait before
     /// Update All and automatic updates install new versions (`AppUpdateWait`).
     public internal(set) var critical: Bool
+    /// The download is a disk image that holds the developer's installer package with this file name (a Homebrew cask
+    /// whose only artifact is `pkg "Name.pkg"`, such as Google Drive), not an app. Always a bare file name ending .pkg.
+    public let packageInDiskImage: String?
+    /// The update installs through an installer package: a `.pkg` download, or a package inside a disk image.
+    public var installsPackage: Bool { format == .pkg || packageInDiskImage != nil }
 
     public init(displayVersion: String, buildVersion: String? = nil, downloadURL: URL, sha256: String? = nil,
                 sha512: String? = nil, edSignature: String? = nil, length: Int? = nil,
                 minimumSystemVersion: String? = nil, minimumKernelVersion: String? = nil, format: ArtifactFormat, source: UpdateSource,
-                minimumAutoupdateVersion: String? = nil, informational: Bool = false, critical: Bool = false) {
+                minimumAutoupdateVersion: String? = nil, informational: Bool = false, critical: Bool = false,
+                packageInDiskImage: String? = nil) {
         self.displayVersion = displayVersion; self.buildVersion = buildVersion; self.downloadURL = downloadURL
         self.sha256 = sha256; self.sha512 = sha512; self.edSignature = edSignature; self.length = length
         self.minimumSystemVersion = minimumSystemVersion; self.minimumKernelVersion = minimumKernelVersion; self.format = format; self.source = source
         self.minimumAutoupdateVersion = minimumAutoupdateVersion; self.informational = informational
         self.critical = critical
+        self.packageInDiskImage = format == .dmg ? packageInDiskImage.flatMap(Self.packageFileName) : nil
+    }
+
+    /// A safe bare package file name: no folders, no leading dot, ends `.pkg`, at most 255 bytes.
+    public static func packageFileName(_ name: String) -> String? {
+        guard !name.isEmpty, name.utf8.count <= 255, !name.contains("/"), !name.hasPrefix("."),
+              name.lowercased().hasSuffix(".pkg"), !name.contains("\0") else { return nil }
+        return name
     }
 }
 

@@ -653,7 +653,7 @@ public struct UpdateInstaller: Sendable {
         // developer's own signed package instead of Patched replacing the app. Only with consent for the package
         // part (an explicit single-app action) and only when Patched cannot replace the app itself. This comes
         // before the experimental replacement, which is known not to work.
-        if offer.format != .pkg, let packageConsent = adminConsent(admin, packages: true),
+        if !offer.installsPackage, let packageConsent = adminConsent(admin, packages: true),
            let route = packageConsent.path.packageRoutes((try? BundleFacts.read(bundleAt: appPath))?.bundleID) {
             let probe = try inspect(appPath: appPath, format: offer.format, allowAdmin: true)
             // Only the copy the package installs, signed by the developer; anything else is refused as before.
@@ -664,9 +664,10 @@ public struct UpdateInstaller: Sendable {
             }
         }
         if case .appStore = offer.source { throw InstallRefusal.unsupportedFormat("Mac App Store apps update in the App Store") }
-        let consent = adminConsent(admin, packages: offer.format == .pkg)
-        let target = try inspect(appPath: appPath, format: offer.format, allowAdmin: consent != nil)
-        if let consent, offer.format == .pkg {
+        let consent = adminConsent(admin, packages: offer.installsPackage)
+        // A package inside a disk image is installed like a package.
+        let target = try inspect(appPath: appPath, format: offer.installsPackage ? .pkg : offer.format, allowAdmin: consent != nil)
+        if let consent, offer.installsPackage {
             return try await packageUpdate(target, offer: offer, options: options, consent: consent)
         }
         if let consent, target.adminReason != nil {

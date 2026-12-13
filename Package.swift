@@ -16,7 +16,8 @@ let package = Package(
         .library(name: "UpdateInstaller", targets: ["UpdateInstaller"]),
         .executable(name: "update-installer-checks", targets: ["UpdateInstallerChecks"]),
         .executable(name: "patched-app-updates-checks", targets: ["PatchedAppUpdatesChecks"]),
-        .executable(name: "patched", targets: ["PatchedCLI"])
+        .executable(name: "patched", targets: ["PatchedCLI"]),
+        .executable(name: "PatchedHelper", targets: ["PatchedHelper"])
     ],
     targets: [
         .target(name: "PatchedShell"),
@@ -33,6 +34,8 @@ let package = Package(
                           path: "Tests/UpdateInstallerChecks"),
         .executableTarget(name: "PatchedAppUpdatesChecks", dependencies: ["PatchedClient", "PatchedShell", "UpdateSources", "UpdateInstaller"],
                           path: "Tests/PatchedAppUpdatesChecks"),
-        .executableTarget(name: "PatchedCLI", dependencies: ["PatchedClient", "UpdateSources", "UpdateInstaller"])
+        .executableTarget(name: "PatchedCLI", dependencies: ["PatchedClient", "UpdateSources", "UpdateInstaller"]),
+        // The privileged helper (launch daemon). Depends on the installer's checks only, never on the app or UI.
+        .executableTarget(name: "PatchedHelper", dependencies: ["UpdateInstaller", "UpdateSources"])
     ]
 )

@@ -53,8 +53,8 @@ Create a local release archive, checksum and signature with:
 
 ```sh
 /bin/bash scripts/release.sh
-(cd dist && shasum -a 256 -c Patched-0.6.5.zip.sha256)
-(cd dist && shasum -a 256 -c Patched-0.6.5.dmg.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.6.zip.sha256)
+(cd dist && shasum -a 256 -c Patched-0.6.6.dmg.sha256)
 ```
 
 This produces `dist/Patched-<version>.zip`, `.zip.sha256` and `.zip.sig`, and a
@@ -215,8 +215,17 @@ example `0.6.5`.
 
    This writes `dist/Patched-X.zip`, `.zip.sha256`, `.zip.sig`, `.dmg` and
    `.dmg.sha256`. Check them with `shasum -a 256 -c` as shown above.
-5. **Merge `release/X` into `main`** in this repository.
-6. **Export to the public repository.** Clone `birdseeed/patched` fresh, then
+5. **Test the signed build on the staging VM and on Andy's Mac.** Every
+   release, before anything is published (Andy, 13 December 2026). Install the
+   `dist/Patched-X` build in the Parallels VM "macOS - Staging" and run
+   through what the release changes, plus a normal
+   check and update. Handle the VM without Andy: he does not want to be
+   involved in VM testing, so never ask him for its password or clicks; note
+   anything that needs an admin password there as not covered. Then Andy tests
+   the same build by hand on his own Mac. Fix anything either test finds,
+   rebuild, and test again before going on.
+6. **Merge `release/X` into `main`** in this repository.
+7. **Export to the public repository.** Clone `birdseeed/patched` fresh, then
    run `RELEASE_TAG=vX scripts/export-public.sh <release commit> <dest-dir>`
    (with `PUBLIC_AUTHOR` set) from this repository and copy the exported tree
    over the clone. The export refuses to run unless the exported `VERSION` is
@@ -224,7 +233,7 @@ example `0.6.5`.
    gitignored `scripts/scan-internal.local`; add any new, deliberate public
    strings to `scripts/scan-internal.allow`. Commit as `Release X: <summary>`
    and push to `main`.
-7. **GitHub release.** First run
+8. **GitHub release.** First run
    `scripts/check-release-version.sh vX <public clone>`: it fails unless this
    repository's `VERSION`, the public clone's `VERSION`, its `Release X:`
    commit and the five `dist` assets all match `vX`. Do not create the release
@@ -234,26 +243,28 @@ example `0.6.5`.
    version qualifier: everyone is on a self-updating version (Andy,
    8 December 2026), so never write "If you're on 0.1.3 or later" or any
    other reference to older versions.
-8. **Homebrew.** In `birdseeed/homebrew-patched`, set `version` and `sha256`
+9. **Homebrew.** In `birdseeed/homebrew-patched`, set `version` and `sha256`
    (of the `.dmg`) in `Casks/patched.rb`, then commit and push.
-9. **Update patched.im.** First switch on the website's self-hosted GitHub
+10. **Update patched.im.** First switch on the website's self-hosted GitHub
    Actions runner, which powers itself off when idle, so the PR's checks don't
    sit queued: start it from Andy's Mac with the command in the website
    repository's `AGENTS.md`, then confirm the checks start on the PR.
    The site source is the private website repository. Follow the
    "Releasing a new Patched version" steps in its `AGENTS.md`: version, release
    notes, features copy, download URL in `worker/index.mjs`, disk image size and
-   sitemap dates. Run `npm test` and `python3 -m unittest scripts.test_closure`,
+   sitemap dates. Update the roadmap page (`/roadmap`) every release (Andy,
+   13 December 2026): move anything this release ships off it and onto
+   `/releases`, and bring the rest up to date. Run `npm test` and `python3 -m unittest scripts.test_closure`,
    then open a PR to `main`. Merging it deploys through Cloudflare Workers Builds
    (`patched-im-website`). After the deploy, run `npm run indexnow`.
-10. **Check it is live:**
+11. **Check it is live:**
     - `https://github.com/birdseeed/patched/releases/latest` points at `vX`.
     - The raw `catalogue/catalogue.json`, `catalogue/security-fixes.json` and
       their `.sig` files on the public `main` match the signed copies.
     - `brew info --cask birdseeed/patched/patched` shows `X`.
     - `https://patched.im` shows `X`, and `https://patched.im/download` redirects
       to the `vX` disk image and returns 200.
-11. **Post on LinkedIn.** Post a release announcement on the Patched LinkedIn
+12. **Post on LinkedIn.** Post a release announcement on the Patched LinkedIn
     company page (as the page, not a personal profile): what changed in plain
     words, and a link to `https://patched.im/releases`. Same rule as the
     release notes: no references to older versions. If the release changes

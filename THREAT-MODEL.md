@@ -671,6 +671,100 @@ recovery selects the moved support root and retains any unmoved cache until its
 journals have been recovered. Quit the app before running recovery so its retained
 migration lease can be released.
 
+## Privileged helper
+
+Added 13 December 2026 (PLAN.md Phase 4, built early at the owner's request). Its purpose is to
+remove the "needs admin rights, open the app's own updater" dead end for apps owned by the system,
+such as Google Drive, without a password prompt for every update. It is **opt-out**: Patched
+registers it, macOS asks an administrator once to allow it, and from then on those apps update
+like any other, including in Update All and automatic runs.
+
+**What it is.** `Patched.app/Contents/MacOS/PatchedHelper`, a launch daemon registered with
+`SMAppService.daemon(plistName: "im.patched.helper.plist")`. It runs as root, on demand only (one
+Mach service, `im.patched.helper`; no `RunAtLoad`, no `KeepAlive`), and exits after a minute with
+nothing to do, so launchd starts the copy inside the current Patched.app next time (after a
+self-update too). It has no network client of its own beyond what the code signing and
+Gatekeeper checks use, no shell, and runs exactly three programs with fixed arguments: `ditto`
+(to copy a staged app into its own folder), `pkgutil` and `spctl` (package checks, shared with
+the admin path), and `/usr/sbin/installer -pkg <its own copy> -target /`.
+
+**Turning it on and off.**
+- At launch, when the setting is on (the default) and the helper is not registered, Patched
+  registers it. macOS shows its own "background item added" notice and the helper stays off until
+  an administrator switches Patched on in System Settings > General > Login Items. Patched shows a
+  one-time "Turn On…" banner that opens that page, and a status line in Settings > Updates.
+- Settings > Updates > "Update apps that need admin rights" off unregisters it. A helper the user
+  switched off in Login Items stays registered and is never switched back on by Patched.
+- Organisations: the managed boolean `AdminHelperEnabled` (domain `im.patched.app`) forces it on
+  or off and locks the switch. A managed login items payload (Team ID `Y9352JY7U8`) pre-approves it,
+  so managed Macs get it with no prompt at all.
+- Only the installed, Developer ID signed Patched.app can register it. Ad-hoc and development
+  builds cannot, and the helper refuses to start unless it is itself Developer ID signed.
+
+**Who can talk to it.** The listener sets a code signing requirement that the system checks on
+each connection's audit token: `anchor apple generic`, identifier `im.patched.app` or
+`im.patched.cli`, leaf `subject.OU` equal to the helper's own Team ID (read from its own
+signature at start), and the Developer ID Application and intermediate certificate markers. Both
+are signed with the hardened runtime and no entitlements, so another process cannot inject code
+into them. Patched in turn only talks to a helper signed as `im.patched.helper` by its own team,
+and checks the protocol version first.
+
+**What a request can say.** Two paths, nothing else: replace the app at `target` with the bundle at
+`staged`, or install the package at `package` for the app at `target`. The helper believes
+neither path:
+- `target` must be written plainly as `/Applications/Name.app` or `/Applications/Folder/Name.app`
+  (no `//`, `.`, `..`, hidden components or nested apps), contain no symlink, carry no immutable
+  flag, have no Mac App Store receipt, and verify (strict, all architectures, nested code,
+  revocation) as Developer ID software of the Team ID in its own signature. That Team ID and its
+  bundle ID are the pins. Nothing in `/System`, `~/Applications` or elsewhere can be touched.
+- `staged` and `package` must be plain absolute paths outside `/Applications`, `/System`, `/Library`
+  and the other system folders, contain no symlink, and belong to the connecting user
+  (`effectiveUserIdentifier`). A package is opened with `O_NOFOLLOW` and copied from that
+  descriptor, so a swap after the checks cannot change what is copied.
+
+**Checks on its own copy.** Everything is copied first into
+`/Library/Application Support/Patched/Helper/<random>/`, root-owned 0700, so nothing the user
+can write is checked and then used:
+- App: every item is given the installed app's owner and group without following a link, and
+  loses group/other write and set-user-ID/set-group-ID bits (code signatures do not cover file
+  modes, so a genuine app with a set-user-ID bit added would otherwise become a root-owned
+  set-user-ID program). Then: symlinks stay inside the bundle, same bundle ID, Developer ID
+  signature from the installed app's Team ID, Gatekeeper accepts it as notarised Developer ID,
+  and it is **strictly newer** (CFBundleShortVersionString, then CFBundleVersion). The swap is one
+  `renameatx_np(RENAME_SWAP)` on the same volume, relative to the helper's folder and to the
+  app's folder opened from `/Applications` one component at a time without following a link
+  (so a subfolder someone else can write, or `/Applications` itself for an admin, cannot be
+  swapped for a link to redirect it), and only if the installed app is still the folder that
+  was checked. The installed result is verified again; if it fails, the old app is swapped
+  straight back. The only exception to "newer" is putting back the exact build (same code
+  directory hash) the helper itself took out of that path in the last hour, which is Patched's
+  restore after its own check of the new app failed.
+- Package: flat xar, Developer ID Installer chain from the installed app's Team ID, notarised and
+  accepted by Gatekeeper for install (the same parsers as the admin path), and it must say which
+  version of the installed bundle ID it installs (its Distribution, or a component's PackageInfo
+  `<bundle>` entry) with none of them older than the installed app; a package that names no
+  version is refused, so no downgrade can hide behind silence. Then Apple's `installer`. Package
+  scripts run as root, as they would through Apple's Installer with a password; the trust is the
+  same developer's notarised signature that the app itself already carries.
+
+**What a compromised user account can do with it.** Make the helper install a genuine, notarised,
+newer release of an app that is already in /Applications, from the developer that signed the
+installed copy. It cannot install a different developer's software, an unsigned or ad-hoc app,
+anything outside /Applications, an older version (no downgrade to a known-vulnerable release),
+or run any command. On a shared Mac that means a standard user can bring system-owned apps up to
+date, which is the point. Package scripts are the widest part: a developer's own signed
+package can do anything as root, exactly as when an administrator types their password into
+Apple's Installer for it.
+
+**Not done by the helper.** Rollbacks (they are downgrades; root-owned apps still roll back only
+through macOS's prompt when `PATCHED_ENABLE_ADMIN_UPDATES=1`), Patched's own self-update, App
+Store apps, fresh installs, Homebrew, and anything outside /Applications.
+
+**Proof.** The path and version rules, reply format and the installer's routing are checked with
+a fake helper (`HelperChecks.swift`). The daemon itself, the XPC requirement and SMAppService
+registration need a signed build on a real Mac: `scripts/admin-helper-runbook.md`. An outside
+security review is still wanted before organisations rely on it (PLAN.md Phase 4).
+
 ## Admin updates
 
 Phase 2b is built in two parts, each with its own switch: installer packages are on
@@ -706,8 +800,9 @@ waits for a successful check and is dropped if that check fails or is cancelled 
 menu offers Cancel), scheduled checks install nothing unless the opt-in automatic updates setting is on (see "Automatic updates" below, which never uses admin rights or the installer package path either), and recovery never
 uses admin rights. From the CLI it refuses with `needs_interactive_admin` when the
 login session has no screen (for example SSH) or another user is at the screen.
-macOS asks once per update; nothing runs as root in the background, and there is
-no helper, daemon, `sudo`, `installer` command or shell.
+macOS asks once per update. With the privileged helper on (see "Privileged helper" above), the
+helper does these updates instead, without asking; without it, nothing runs as root in the
+background, and there is no daemon, `sudo`, `installer` command or shell.
 
 **Root-owned apps (zip and dmg).** Everything in "What is checked for every
 update" still applies, up to and including the verified staged app. Then:

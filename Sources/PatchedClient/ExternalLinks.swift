@@ -109,6 +109,8 @@ public enum PublicLinks {
     public static let repository: URL? = URL(string: "https://github.com/birdseeed/patched")
     /// Help & Support's "Contact the developer": opens a new email in the user's mail app, only on a click.
     public static let contact = URL(string: "mailto:hello@patched.im?subject=Patched")!
+    /// The help page on patched.im (user guide and FAQ). The Help menu and Help & Support open it, only on a click.
+    public static let help = URL(string: "https://patched.im/faq")!
 }
 
 /// What the Help & Support screen shows. Pure, so it can be checked without a window.
@@ -123,9 +125,10 @@ public struct SupportContent: Equatable, Sendable {
     public let links: [Link]
 
     public static func make(repository: URL? = PublicLinks.repository, coffee: URL = PublicLinks.coffee,
-                            contact: URL = PublicLinks.contact) -> SupportContent {
+                            contact: URL = PublicLinks.contact, help: URL = PublicLinks.help) -> SupportContent {
         var links = [Link(title: String(localized: "Buy me a coffee"),
                           detail: String(localized: "Donations help pay for the Apple Developer membership that signs and notarises each release."), url: coffee)]
+        links.append(Link(title: String(localized: "User guide and FAQ"), detail: String(localized: "Answers to common questions on patched.im."), url: help))
         if let repository {
             links.append(Link(title: String(localized: "Report a problem"), detail: String(localized: "Opens the issue tracker."),
                               url: repository.appendingPathComponent("issues")))
@@ -136,7 +139,7 @@ public struct SupportContent: Equatable, Sendable {
         }
         return SupportContent(
             heading: String(localized: "Help & Support"),
-            about: String(localized: "Patched is free, open source software from Patched Limited, a company registered in the Isle of Man, licensed under the GNU General Public Licence, version 3 only. There is no paid support team, but if something goes wrong, report it or email the developer below and we'll do our best to help."),
+            about: String(localized: "Patched is free, open source software from Patched Limited, a company registered in the Isle of Man, licensed under the GNU General Public Licence, version 3 only. There is no paid support team. The user guide answers the most common questions, and if something goes wrong, report it or email the developer below and we'll do our best to help."),
             links: links)
     }
 }

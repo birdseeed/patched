@@ -1040,14 +1040,24 @@ func registerAdminChecks() {
         try await expectRefusal("installer_failed") { try SystemInstallerOpener().openInstaller(forPackageAt: "/nonexistent.pkg") }
     }
 
-    check("the admin path uses no helper, sudo, installer command or AuthorizationExecuteWithPrivileges") {
+    check("no sudo, setuid, SMJobBless or AuthorizationExecuteWithPrivileges; installer and the daemon only in the helper's files") {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("Sources")
         let files = (FileManager.default.enumerator(atPath: sources.path)?.allObjects as? [String]) ?? []
+        // The privileged helper is the one exception, and only in these files (THREAT-MODEL.md, "Privileged helper").
+        let allowedOnlyIn: [String: Set<String>] = [
+            "/usr/sbin/installer": ["UpdateInstaller/HelperService.swift", "UpdateInstaller/ProcessRunner.swift"],
+            "SMAppService.daemon": ["UpdateInstaller/PrivilegedHelper.swift"],
+        ]
         for relative in files where relative.hasSuffix(".swift") {
             let text = try String(contentsOfFile: sources.path + "/" + relative, encoding: .utf8)
             for forbidden in ["AuthorizationExecuteWithPrivileges", "/usr/bin/sudo", "\"sudo\"", "/usr/sbin/installer",
                               "SMJobBless", "SMAppService.daemon", "setuid("] {
+                if allowedOnlyIn[forbidden]?.contains(relative) == true {
+                    // Once only: ProcessRunner's allow-list entry, HelperService's one run, PrivilegedHelper's one registration.
+                    try expect(text.components(separatedBy: forbidden).count == 2, "\(relative) mentions \(forbidden) more than once")
+                    continue
+                }
                 try expect(!text.contains(forbidden), "\(relative) mentions \(forbidden)")
             }
         }

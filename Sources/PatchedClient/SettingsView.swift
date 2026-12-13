@@ -68,6 +68,8 @@ public struct SettingsView: View {
     private let version: String?
     /// "Uninstall Patched…": asks in an alert, then removes Patched's files and the app. Nil hides the section.
     private let startUninstall: (() -> Void)?
+    /// The admin helper's switch. Nil hides the section.
+    private let adminHelper: AdminHelperController?
 
     public init(openAtLogin: OpenAtLoginController, notifications: NotificationStatusController,
                 automaticUpdates: AutomaticUpdateSettings,
@@ -77,7 +79,8 @@ public struct SettingsView: View {
                                                                           managed: ManagedPreferences(reader: NoManagedPreferences())),
                 backups: AppUpdatesController? = nil,
                 version: String?, openNotificationSettings: @escaping () -> Void,
-                startUninstall: (() -> Void)? = nil) {
+                startUninstall: (() -> Void)? = nil, adminHelper: AdminHelperController? = nil) {
+        self.adminHelper = adminHelper
         self.automaticUpdates = automaticUpdates
         self.backupRetention = backupRetention
         self.updateWait = updateWait
@@ -143,10 +146,10 @@ public struct SettingsView: View {
         .background(SettingsWindowTitle(title: pane.title))
         .onAppear {
             openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh(); macOSReminders.refresh(); backupRetention.refresh()
-            updateWait.refresh()
+            updateWait.refresh(); adminHelper?.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh(); updateWait.refresh()
+            openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh(); updateWait.refresh(); adminHelper?.refresh()
         }
     }
 
@@ -252,6 +255,7 @@ public struct SettingsView: View {
                 }
                 Text(verbatim: Self.openAppsDetailText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+            if let adminHelper { AdminHelperSettingsSection(controller: adminHelper) }
             if let backups { BackupsSettingsSection(controller: backups, retention: backupRetention) }
             // The full rules (what is skipped, timing, the 24-hour wait for Patched itself) live in the FAQ.
             Section {
@@ -368,7 +372,7 @@ public struct NativeClientSettingsView: View {
                      automaticUpdates: session.automaticUpdates, macOSReminders: session.macOSReminders,
                      backupRetention: session.backupRetention, updateWait: session.updateWait, backups: session.appUpdates,
                      version: NativeClientSession.appVersion, openNotificationSettings: { session.openNotificationSettings() },
-                     startUninstall: { Task { await UninstallFlow.system().run() } })
+                     startUninstall: { Task { await UninstallFlow.system().run() } }, adminHelper: session.adminHelper)
             .frame(width: 640, height: 600)
     }
 }

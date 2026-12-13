@@ -20,12 +20,15 @@ public struct AppUpdatesView: View {
     private let automaticUpdates: AutomaticUpdateSettings?
     /// For the once-per-version "You're running Patched X" line. nil: never shown.
     private let whatsNew: WhatsNewNotice?
+    /// For the one-time "Turn On…" banner while the admin helper waits for approval. nil: never shown.
+    private let adminHelper: AdminHelperController?
 
     public init(controller: AppUpdatesController, automaticUpdates: AutomaticUpdateSettings? = nil,
-                whatsNew: WhatsNewNotice? = nil) {
+                whatsNew: WhatsNewNotice? = nil, adminHelper: AdminHelperController? = nil) {
         self.controller = controller
         self.automaticUpdates = automaticUpdates
         self.whatsNew = whatsNew
+        self.adminHelper = adminHelper
     }
 
     public var body: some View {
@@ -59,6 +62,7 @@ public struct AppUpdatesView: View {
                     .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BrandAccent.color.opacity(0.12)))
             }
             if let whatsNew { WhatsNewNoticeView(notice: whatsNew) }
+            if let adminHelper { AdminHelperBanner(controller: adminHelper) }
             if let automaticUpdates { SelfUpdateOfferNote(settings: automaticUpdates) }
             if let failure = controller.ignoreEditFailure {
                 IgnoreEditFailureBanner(message: failure) { controller.dismissIgnoreEditFailure() }

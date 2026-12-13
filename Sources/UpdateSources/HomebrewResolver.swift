@@ -87,10 +87,28 @@ public enum HomebrewResolver {
             guard sha.count == 64, sha.allSatisfy({ $0.isHexDigit }) else { return .failure(.malformedFeed("bad sha256")) }
             sha256 = sha.lowercased()
         }
+        let format = ArtifactFormat.infer(from: downloadURL)
         return .success(UpdateOffer(displayVersion: display, buildVersion: (build?.isEmpty ?? true) ? nil : build,
                                     downloadURL: downloadURL, sha256: sha256, minimumSystemVersion: minimum,
-                                    format: ArtifactFormat.infer(from: downloadURL),
-                                    source: .homebrewCask(token: token)))
+                                    format: format, source: .homebrewCask(token: token),
+                                    packageInDiskImage: format == .dmg ? packageOnly(record["artifacts"]) : nil))
+    }
+
+    /// The package file name when the cask installs exactly one `pkg` and no app (Google Drive: a disk image holding
+    /// `GoogleDrive.pkg`). Nil for anything else, including casks with an `app` stanza or several packages.
+    static func packageOnly(_ artifacts: Any?) -> String? {
+        guard let artifacts = artifacts as? [[String: Any]] else { return nil }
+        var packages: [String] = []
+        for artifact in artifacts {
+            if artifact["app"] != nil || artifact["suite"] != nil { return nil }
+            guard let pkg = artifact["pkg"] as? [Any] else { continue }
+            // `pkg "Name.pkg"` or `pkg "Name.pkg", choices: [...]`: the first element is the file name. Choices change
+            // what Apple's Installer would install, so a cask that sets them is left alone.
+            guard pkg.count == 1, let name = pkg.first as? String else { return nil }
+            packages.append(name)
+        }
+        guard packages.count == 1 else { return nil }
+        return UpdateOffer.packageFileName(packages[0])
     }
 }
 

@@ -146,6 +146,7 @@ printf 'Release signing refused without a key, with the real-service override, a
 env -u SIGNING_IDENTITY -u NOTARY_PROFILE -u RELEASE_TEAM_ID /bin/bash scripts/build-app.sh "${build_options[@]}" --output-dir "$stage/build"
 app="$stage/build/Patched.app"
 cli="$app/Contents/Helpers/patched"
+helper="$app/Contents/MacOS/PatchedHelper"
 plist="$app/Contents/Info.plist"
 assert_key() {
     local actual
@@ -196,7 +197,19 @@ if (packaging_require_release_requirement "$app" ABCDE12345) > "$stage/release-r
 fi
 /usr/bin/grep -q 'does not satisfy the Developer ID release requirement' "$stage/release-requirement.log"
 printf 'Release requirement matches self-update and refuses an ad-hoc signature.\n'
-[[ -x "$app/Contents/MacOS/Patched" && -x "$cli" ]]
+[[ -x "$app/Contents/MacOS/Patched" && -x "$cli" && -x "$helper" ]]
+# The privileged helper's launchd plist: on-demand by Mach service only, running the helper inside this bundle.
+daemon_plist="$app/Contents/Library/LaunchDaemons/im.patched.helper.plist"
+/usr/bin/plutil -lint "$daemon_plist"
+[[ "$(/usr/bin/plutil -extract Label raw -o - "$daemon_plist")" = im.patched.helper ]]
+[[ "$(/usr/bin/plutil -extract BundleProgram raw -o - "$daemon_plist")" = Contents/MacOS/PatchedHelper ]]
+[[ "$(/usr/bin/plutil -extract MachServices.im\\.patched\\.helper raw -o - "$daemon_plist")" = true ]]
+if /usr/bin/plutil -extract RunAtLoad raw -o - "$daemon_plist" > /dev/null 2>&1 || \
+   /usr/bin/plutil -extract KeepAlive raw -o - "$daemon_plist" > /dev/null 2>&1 || \
+   /usr/bin/plutil -extract ProgramArguments raw -o - "$daemon_plist" > /dev/null 2>&1; then
+    printf 'The helper plist must not run at load, stay alive or take arguments.\n' >&2; exit 1
+fi
+printf 'Helper launchd plist is on-demand and points at the bundled helper.\n'
 # The brand icon is part of the bundle and is a real icon file with the 1024 pixel representation.
 icon="$app/Contents/Resources/AppIcon.icns"
 [[ -s "$icon" ]] || { printf 'Missing app icon: %s\n' "$icon" >&2; exit 1; }
@@ -212,8 +225,9 @@ assert_universal() {
 if "$universal"; then
     assert_universal "$app/Contents/MacOS/Patched"
     assert_universal "$cli"
+    assert_universal "$helper"
 fi
-for executable in "$app" "$cli"; do
+for executable in "$app" "$cli" "$helper"; do
     /usr/bin/codesign --verify --deep --strict --verbose=2 "$executable"
     signature=$(/usr/bin/codesign -d --verbose=2 "$executable" 2>&1)
     # Hardened runtime is 0x10000; ad-hoc signatures additionally require 0x2.
@@ -223,6 +237,7 @@ for executable in "$app" "$cli"; do
     }
     expected_identifier=im.patched.app
     if [[ "$executable" = "$cli" ]]; then expected_identifier=im.patched.cli; fi
+    if [[ "$executable" = "$helper" ]]; then expected_identifier=im.patched.helper; fi
     /usr/bin/grep -Fxq "Identifier=$expected_identifier" <<< "$signature" || {
         printf 'Expected signing identifier %s: %s\n' "$expected_identifier" "$executable" >&2; exit 1;
     }

@@ -112,9 +112,11 @@ Off by default. "Install updates automatically", in first-run setup and in Setti
 same setting), installs updates once a day at a time you choose (02:00 unless you change it). It is the one exception to "nothing installs
 until you choose Update", and it only happens if you switch it on.
 
-It installs what Update All installs: updates to apps you can replace without admin rights,
-rechecked just before each install with every usual check. It never installs installer
-packages, apps that need admin rights, major upgrades, hidden apps or Mac App Store apps, and it installs
+It installs what Update All installs: updates to apps you can replace without admin rights
+and, while the admin helper is on (see "Apps owned by the system"), apps owned by the system and
+installer packages too, rechecked just before each install with every usual check. It never installs
+major upgrades, hidden apps or Mac App Store apps (nor, with the helper off, installer packages or apps
+that need admin rights), and it installs
 Patched itself only with the box below ticked. It never quits an app unless you or your organisation turn on
 enforced updates (below), and it never force quits: otherwise open apps are skipped, listed in the summary and still
 offered on the Updates screen. Patched checks at the chosen time (within about a minute of it) and runs then, at most once a day.
@@ -148,8 +150,8 @@ and never force quits: an app that stops to ask about unsaved work stays open, H
 waiting for you", and it is tried again at the next daily run. Several open apps share one question and one countdown.
 Patched only asks, and the countdown only runs, while someone is at the Mac (screen unlocked, awake, recent keyboard
 or mouse use); a run at 02:00 with nobody there asks at the first check after you are back. Only apps the daily run
-would install are ever asked about: never installer packages, admin apps, App Store apps, hidden apps or Patched
-itself. History records each Not Now and each "Quit after the final deferral".
+would install are ever asked about: never App Store apps, hidden apps or Patched itself, and never installer
+packages or apps that need admin rights unless the admin helper is on. History records each Not Now and each "Quit after the final deferral".
 
 "Also update Patched itself", beside it (off by default), lets the daily run at the same chosen
 time update Patched. It works on its own: with automatic app updates off, the run at that time
@@ -232,6 +234,43 @@ a boolean or a number out of range) fails safe the other way, by quitting nothin
 locked, and Settings says the value was ignored. An invalid `AppUpdateWaitDays` keeps the default 1-day wait, locked,
 and Settings says so. Only values that are forced count, so a plain user default never locks anything.
 See `THREAT-MODEL.md`, "Automatic updates".
+
+## Apps owned by the system
+
+Some apps are installed for every user and owned by the system (Google Drive, Microsoft apps
+installed by an administrator, anything your organisation deployed). Patched can't replace those
+as you, so it includes a small admin helper that does it for them. It is on by default: after you
+install or update Patched, macOS shows a "background item added" notice, and Patched shows a
+**Turn On…** banner on the Updates screen that opens System Settings > General > Login Items. Allow
+Patched there once (it asks for an administrator's password) and those apps then update like any
+other, in Update All and in automatic updates, with no password. **Not Now** hides the banner.
+
+The helper only ever installs a newer version of an app that is already in /Applications, signed
+by the same developer as the copy you have and notarised by Apple. It never rolls apps back, never
+installs anything else and never runs commands. To turn it off, switch off **Update apps that need
+admin rights** in Settings > Updates. See `THREAT-MODEL.md`, "Privileged helper".
+
+Organisations:
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `AdminHelperEnabled` | Boolean | `true` keeps the helper on, `false` keeps it off (and removes it). The switch in Settings is locked either way. A value of another type is ignored. |
+
+To approve it without anyone seeing a prompt, add a managed login items payload
+(`com.apple.servicemanagement`) with a rule for Team ID `Y9352JY7U8`:
+
+    <dict>
+      <key>PayloadType</key><string>com.apple.servicemanagement</string>
+      <key>PayloadVersion</key><integer>1</integer>
+      <key>PayloadIdentifier</key><string>com.example.patched.login-items</string>
+      <key>PayloadUUID</key><string>00000000-0000-0000-0000-000000000000</string>
+      <key>Rules</key>
+      <array><dict>
+        <key>RuleType</key><string>TeamIdentifier</string>
+        <key>RuleValue</key><string>Y9352JY7U8</string>
+        <key>Comment</key><string>Patched and its admin helper</string>
+      </dict></array>
+    </dict>
 
 ## History
 
@@ -438,7 +477,10 @@ To uninstall by hand, or if Patched is already gone:
    show hidden files), delete it only if it holds no app you still need: a
    self-update folder that contains Patched may be the previous version.
 
-Patched installs no helper, daemon or keychain item. If your organisation manages
+Patched installs no keychain item. Its one background item is the admin helper, which lives
+inside Patched.app: switch off **Update apps that need admin rights** in Settings > Updates
+before you delete the app, or remove Patched later in System Settings > General > Login Items.
+An administrator can then delete the helper's working folder, `/Library/Application Support/Patched`. If your organisation manages
 Patched with a configuration profile, leave that profile to them.
 
 ## Command-line interface
@@ -458,8 +500,9 @@ patched catalogue list
 `check` is read-only. `catalogue list` shows the Self Service catalogue set on this Mac
 and whether each entry is valid. `--dry-run` downloads and verifies an update in a staging
 folder, then cleans it up without installing. `--quit` asks a running app to
-quit; it is not force-killed. The updater refuses to replace apps that require
-administrator privileges; use the app's own updater for those. A `.pkg` update
+quit; it is not force-killed. The command line does not use the admin helper: it
+refuses to replace apps that require administrator privileges. Update those from the
+app with the helper on, or with the app's own updater. A `.pkg` update
 is verified (hash, the installed app's Developer ID Installer Team ID and
 notarisation) and then opened in Apple's Installer, where you finish it with
 your own password. Roll back isn't supported after a `.pkg` update, because a
@@ -468,7 +511,9 @@ turn `.pkg` updates off.
 
 Some apps end up owned by the system rather than by you, for example Google Chrome
 after it offers to update for all users, or an app installed by your organisation.
-Patched can't replace those, so their row says **Needs admin**. For a few of them the
+With the admin helper on (see "Apps owned by the system"), Patched updates them like any
+other app, with no password. With it off, Patched can't replace them as you, so their row
+says **Needs admin**. For a few of them the
 developer publishes a signed installer package (today only Google Chrome). Their row
 then has an **Update…** button instead: Patched downloads the developer's package,
 checks it like any other `.pkg` (the installed app's Team ID, notarised) and checks

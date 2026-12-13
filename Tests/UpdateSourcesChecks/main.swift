@@ -253,6 +253,21 @@ check("cask: arm64 host uses base overrides from arm64_<os> variation; intel use
     let newer = try sparkleOffer(HomebrewResolver.parse(data, token: "example", environment: HostEnvironment(arch: .arm64, osVersion: "40.0")))
     try expect(newer.downloadURL.absoluteString.contains("/arm64/"), "unknown future OS should use arm64 base")
 }
+check("cask: a disk image whose only artifact is one pkg (Google Drive) names that package; anything else does not") {
+    func cask(_ artifacts: String, url: String = "https://dl.google.com/drive-file-stream/5-percent/GoogleDrive.dmg") -> Data {
+        Data(#"{"token":"google-drive","version":"135.0.1","sha256":"no_check","url":"\#(url)","artifacts":\#(artifacts)}"#.utf8)
+    }
+    let drive = try sparkleOffer(HomebrewResolver.parse(cask(#"[{"pkg":["GoogleDrive.pkg"]},{"uninstall":[{"quit":["com.google.drivefs"]}]}]"#),
+                                                        token: "google-drive", environment: arm))
+    try expectEqual(drive.packageInDiskImage, "GoogleDrive.pkg"); try expect(drive.installsPackage, "not a package")
+    for artifacts in [#"[{"app":["X.app"]},{"pkg":["X.pkg"]}]"#, #"[{"pkg":["A.pkg"]},{"pkg":["B.pkg"]}]"#,
+                      #"[{"pkg":["A.pkg",{"choices":[]}]}]"#, #"[{"pkg":["../A.pkg"]}]"#, #"[]"#] {
+        let o = try sparkleOffer(HomebrewResolver.parse(cask(artifacts), token: "x", environment: arm))
+        try expect(o.packageInDiskImage == nil, "named a package for \(artifacts)")
+    }
+    let zip = try sparkleOffer(HomebrewResolver.parse(cask(#"[{"pkg":["A.pkg"]}]"#, url: "https://example.test/A.zip"), token: "x", environment: arm))
+    try expect(zip.packageInDiskImage == nil, "a zip named a package")
+}
 check("cask: no_check sha256 is nil, comma version splits") {
     let o = try sparkleOffer(HomebrewResolver.parse(try fixture("cask-nocheck-comma.json"), token: "comma", environment: arm))
     try expect(o.sha256 == nil, "no_check should be nil"); try expectEqual(o.displayVersion, "1.2.3"); try expectEqual(o.buildVersion, "4567")

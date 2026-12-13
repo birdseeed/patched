@@ -218,13 +218,21 @@ extension UpdateInstaller {
     }
 
     /// A part of the admin path is open only when its flag is on in this installer's `AdminUpdatePath`
-    /// and the caller passed an `AdminInteraction` for this one action.
+    /// and the caller passed an `AdminInteraction` for this one action. With the privileged helper on, no
+    /// interaction is needed: the administrator approved the helper once, for every update it checks itself.
     func adminConsent(_ interaction: AdminInteraction?, packages: Bool) -> AdminConsent? {
-        guard let adminPath, let interaction, packages ? adminPath.allowsPackages : adminPath.allowsReplacement else { return nil }
+        guard let adminPath else { return nil }
+        if adminPath.helperActive {
+            guard packages ? adminPath.allowsPackages : true else { return nil }
+            return AdminConsent(path: adminPath, interaction: interaction ?? AdminInteraction())
+        }
+        guard let interaction, packages ? adminPath.allowsPackages : adminPath.allowsReplacement else { return nil }
         return AdminConsent(path: adminPath, interaction: interaction)
     }
 
+    /// The prompt paths need a person at the screen; the helper does not.
     func requireInteractive(_ consent: AdminConsent) throws {
+        if consent.path.helperActive { return }
         if let problem = consent.path.session.interactiveProblem() { throw InstallRefusal.needsInteractiveAdmin(problem) }
     }
 
@@ -299,7 +307,11 @@ extension UpdateInstaller {
     }
 
     func privilegedRollback(_ target: InstallTarget, quitIfRunning: Bool, consent: AdminConsent) async throws -> InstallReport {
-        try requireInteractive(consent)
+        // A rollback is a downgrade, which the helper never does: only macOS's own prompt, when that is switched on.
+        guard consent.path.promptReplacement else {
+            throw InstallRefusal.needsAdmin("\(target.path) is owned by the system; rolling it back needs admin rights")
+        }
+        if let problem = consent.path.session.interactiveProblem() { throw InstallRefusal.needsInteractiveAdmin(problem) }
         let lock = try begin(target)
         defer { withExtendedLifetime(lock) {} }
         let (backup, backupBundle, backupFolder) = try rollbackSource(for: target)
@@ -316,14 +328,15 @@ extension UpdateInstaller {
             journal.newShortVersion = staged.shortVersion
             journal.newBuild = staged.build
             return try await privilegedCommit(&journal, target: target, staged: staged, status: .rolledBack,
-                                              quit: quitIfRunning, consent: consent)
+                                              quit: quitIfRunning, consent: consent, replacer: consent.path.replacer)
         }
     }
 
     /// From a verified staged bundle to a verified result, using admin rights only for the replacement
     /// itself (and, if the result fails its checks, for putting the verified backup copy back).
     func privilegedCommit(_ journal: inout TransactionJournal, target: InstallTarget, staged: BundleFacts,
-                          status: InstallReport.Status, quit: Bool, consent: AdminConsent) async throws -> InstallReport {
+                          status: InstallReport.Status, quit: Bool, consent: AdminConsent,
+                          replacer: (any PrivilegedReplacing)? = nil) async throws -> InstallReport {
         // A helper refusal after the app quit is checked as on the plain path: a verified self-installed newer version
         // is `updatedItself` (read-only, no privilege used), and only a bundle that verifies is reopened.
         let wasRunning = try await ensureNotRunning(target, quit: quit, journal: journal, detectSelfInstall: status == .installed)
@@ -340,7 +353,7 @@ extension UpdateInstaller {
             journal.phase = .prepared
             try engine.write(&journal)
             // 2. Only now, with everything verified, ask macOS.
-            session = try await consent.path.replacer.authorize()
+            session = try await (replacer ?? consent.path.updateReplacer).authorize()
             // Last look, immediately before the replacement.
             try engine.runningCheck(target.facts.bundleID, [target.path])
         } catch let crash as SimulatedCrash {
@@ -375,6 +388,8 @@ extension UpdateInstaller {
             replaceError = refusal
         }
         journal.phase = .swapped
+        // The helper installs its own copy, so what is installed now is a different folder from the staged one.
+        if replaceError == nil, let installed = FileSafety.directoryIdentity(target.path) { journal.newIdentity = installed }
         journal.installedOwner = ownerOf(target.path)
         try engine.write(&journal)
         // 3. Verify what is installed now.
@@ -453,15 +468,20 @@ extension UpdateInstaller {
         defer { withExtendedLifetime(lock) {} }
         if !options.dryRun && !options.quitIfRunning { _ = try await ensureNotRunning(target, quit: false, allowHelpers: true) }
         var initial = privilegedJournal(.update, target: target, format: .pkg)
+        if offer.packageInDiskImage != nil { initial.mountPoint = locations.downloads + "/" + initial.id + "/mnt" }
         initial.viaInstaller = true
         initial.offer = StoredOffer(offer)
         return try await cleaningUp(initial) { journal in
             try engine.write(&journal)
             try FileSafety.makeFreshPrivateDirectory(journal.downloadDir!)
             try makePrivilegedStaging(journal, target: target)
-            let artifact = try await download(offer, into: journal.downloadDir!, maxBytes: vendor?.maxBytes)
+            var artifact = try await download(offer, into: journal.downloadDir!, maxBytes: vendor?.maxBytes)
             try SparkleSignature.check(publicKey: target.facts.sparklePublicEDKey, signature: offer.edSignature,
                                        archivePath: artifact.path)
+            if let name = offer.packageInDiskImage, let mountPoint = journal.mountPoint {
+                // The disk image's hash was checked by the download; the package inside gets every package check below.
+                artifact = try packageFromDiskImage(artifact.path, named: name, mountPoint: mountPoint, into: journal.downloadDir!)
+            }
             // The bytes about to be checked are made read-only, and checked again just before Installer opens.
             guard chmod(artifact.path, 0o400) == 0 else { throw InstallRefusal.io("cannot make the package read-only") }
             // A developer route also pins the developer's Team ID: the installed app's, and so the package's.
@@ -512,7 +532,8 @@ extension UpdateInstaller {
                 if vendor != nil { try Self.requireNewerThanInstalled(expected, appAt: target.path) }
                 journal.phase = .prepared
                 try engine.write(&journal)
-                try consent.path.opener.openInstaller(forPackageAt: artifact.path)
+                // With the helper, it installs the package below (no window, no prompt).
+                if !consent.path.helperActive { try consent.path.opener.openInstaller(forPackageAt: artifact.path) }
             } catch let crash as SimulatedCrash {
                 throw crash
             } catch {
@@ -521,10 +542,26 @@ extension UpdateInstaller {
                 await relaunchIfStillOld(wasRunning, target, journal)
                 throw error
             }
-            consent.interaction.installerOpened(
-                "Apple's Installer has opened for \(target.name) \(offered). Finish the installation there; Patched waits, then checks what was installed.")
-            let waited = await consent.path.waiter.waitForInstaller(appAt: target.path, installed: target.facts,
+            let waited: InstallerWaitResult
+            if consent.path.helperActive, let helper = consent.path.helper {
+                do {
+                    try await helper.installPackage(at: artifact.path, forApplicationAt: target.path)
+                } catch {
+                    // Judged from the disk, as after Apple's Installer: only an untouched app means nothing happened.
+                    if case .untouched = engine.judgePackage(journal) {
+                        engine.discardBackupCopy(&journal)
+                        journal.phase = .staging
+                        await relaunchIfStillOld(wasRunning, target, journal)
+                        throw error
+                    }
+                }
+                waited = .changed
+            } else {
+                consent.interaction.installerOpened(
+                    "Apple's Installer has opened for \(target.name) \(offered). Finish the installation there; Patched waits, then checks what was installed.")
+                waited = await consent.path.waiter.waitForInstaller(appAt: target.path, installed: target.facts,
                                                                     interaction: consent.interaction)
+            }
             let now: BundleFacts
             var verdict = engine.judgePackage(journal)
             if waited == .changed {
@@ -571,10 +608,27 @@ extension UpdateInstaller {
                                  toVersion: InstallTarget.versionText(now.shortVersion, now.build),
                                  backupFolder: journal.backupDir, relaunched: wasRunning, leftovers: result.leftovers,
                                  privileged: true, installedOwner: journal.installedOwner,
-                                 note: "installed by Apple's Installer"
+                                 note: (consent.path.helperActive ? "installed by Patched's admin helper" : "installed by Apple's Installer")
                                     + (vendor.map { " from the developer's package (\($0.packageURL.host ?? "?"))" } ?? "")
                                     + (backupProblem.map { "; no backup could be kept (\($0)), so it cannot be rolled back" } ?? ""))
         }
+    }
+
+    /// The developer's package inside a downloaded disk image (`UpdateOffer.packageInDiskImage`): the one regular file
+    /// of that name at the top of the image, copied out without following a link, then the image is detached.
+    func packageFromDiskImage(_ image: String, named name: String, mountPoint: String, into directory: String) throws -> DownloadedArtifact {
+        guard let name = UpdateOffer.packageFileName(name) else { throw InstallRefusal.packageMalformed("bad package name") }
+        try FileSafety.makeFreshPrivateDirectory(mountPoint)
+        try Unpacker.attachDiskImage(image, at: mountPoint)
+        let out = directory + "/artifact.pkg"
+        var failure: Error?
+        do { try SafeFileCopy.copyRegularFile(mountPoint + "/" + name, to: out, maxBytes: HelperPolicy.maxPackageBytes) }
+        catch { failure = error }
+        guard diskImageDetacher(mountPoint) else { throw InstallRefusal.unpackFailed("could not detach the disk image at \(mountPoint)") }
+        if let failure { throw failure }
+        rmdir(mountPoint)
+        guard let info = FileSafety.lstatInfo(out) else { throw InstallRefusal.io("cannot read \(out)") }
+        return DownloadedArtifact(path: out, byteCount: Int64(info.st_size), sha256Hex: try PackageFile.sha256Hex(out), sha512: Data())
     }
 
     /// Re-reads the installed app and refuses (`not_newer`) unless `expected` is strictly newer than it.

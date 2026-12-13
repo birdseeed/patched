@@ -19,8 +19,10 @@ import UpdateSources
 //
 // What it may do, and nothing more:
 // - Replace one verified, staged .app with macOS's own admin prompt (NSWorkspace authorization plus
-//   FileManager(authorization:).replaceItemAt). No helper, daemon, setuid tool, sudo, shell or the
-//   deprecated Authorization Services "execute with privileges" call. Nothing runs as root in the background.
+//   FileManager(authorization:).replaceItemAt). No setuid tool, sudo, shell or the deprecated Authorization
+//   Services "execute with privileges" call.
+// - With the privileged helper approved (PrivilegedHelper.swift), the helper does both of these instead, with no
+//   prompt and no person needed, after its own checks of its own copy. It is the only thing that runs as root.
 // - Hand one verified Developer ID Installer package to Apple's Installer, which shows its own window and
 //   admin prompt. Package scripts then run as root under Apple's Installer, which is why the package's
 //   Developer ID Installer Team ID must equal the installed app's and Apple must have notarised it.
@@ -412,6 +414,38 @@ public enum PackageDistribution {
                            source: offer.source)
     }
 
+    /// `CFBundleShortVersionString` of every `<bundle id="bundleID">` in the PackageInfo files of an expanded package:
+    /// the top level (a component package) and each component folder (`Name.pkg/PackageInfo`), at most 64 of them,
+    /// each read with `readFile` (no links, bounded). Unreadable or malformed files contribute nothing.
+    public static func componentVersions(expandedAt folder: String, bundleID: String) -> [String] {
+        var files = [folder + "/PackageInfo"]
+        let children = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        for child in children.sorted().prefix(64) where child.lowercased().hasSuffix(".pkg") { files.append(folder + "/" + child + "/PackageInfo") }
+        var versions: [String] = []
+        for file in files {
+            guard let data = try? readFile(file) else { continue }
+            let collector = InfoCollector(bundleID: bundleID)
+            let parser = XMLParser(data: data)
+            parser.shouldResolveExternalEntities = false
+            parser.delegate = collector
+            if parser.parse() { versions += collector.versions }
+        }
+        return versions
+    }
+
+    private final class InfoCollector: NSObject, XMLParserDelegate {
+        let bundleID: String
+        var versions: [String] = []
+        init(bundleID: String) { self.bundleID = bundleID }
+        func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?, qualifiedName: String?,
+                    attributes: [String: String]) {
+            guard name == "bundle", attributes["id"] == bundleID,
+                  let version = attributes["CFBundleShortVersionString"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !version.isEmpty else { return }
+            versions.append(version)
+        }
+    }
+
     private final class Collector: NSObject, XMLParserDelegate {
         let bundleID: String
         var versions = Versions()
@@ -522,6 +556,10 @@ public struct VersionPollingWaiter: InstallerCompletionWaiting {
 
 /// The admin path's seams, and which of its two parts are switched on. An installer without one (or
 /// with a part off) never uses that part.
+///
+/// With the privileged helper (`helper`, see PrivilegedHelper.swift) turned on and approved, both parts are open
+/// without a person at the Mac and without a prompt: root-owned apps are replaced by the helper and packages are
+/// installed by it, so Update All and automatic runs include them. Rollbacks never use the helper.
 public struct AdminUpdatePath: Sendable {
     public let replacer: any PrivilegedReplacing
     public let packages: any PackageVerifying
@@ -533,25 +571,34 @@ public struct AdminUpdatePath: Sendable {
     /// The developer package routes by bundle ID: the compiled-in `VendorPackages`; checks pass their own.
     public let packageRoutes: @Sendable (String?) -> VendorPackageRoute?
     /// Root-owned apps through macOS's prompt (PATCHED_ENABLE_ADMIN_UPDATES).
-    public let allowsReplacement: Bool
+    public let promptReplacement: Bool
     /// `.pkg` through Apple's Installer (on unless PATCHED_ENABLE_PKG_UPDATES=0).
     public let allowsPackages: Bool
+    /// The privileged helper, when this build can use one. Whether it is in use is read at each use (`helperActive`).
+    public let helper: (any PrivilegedHelperServing)?
 
     public init(replacer: any PrivilegedReplacing, packages: any PackageVerifying, opener: any PackageInstallerOpening,
                 waiter: any InstallerCompletionWaiting, session: any InteractiveSessionChecking,
                 distributions: any PackageDistributionReading = SystemPackageDistributionReader(),
                 packageRoutes: @escaping @Sendable (String?) -> VendorPackageRoute? = { VendorPackages.route(forBundleID: $0) },
-                allowsReplacement: Bool, allowsPackages: Bool) {
+                allowsReplacement: Bool, allowsPackages: Bool, helper: (any PrivilegedHelperServing)? = nil) {
         self.replacer = replacer; self.packages = packages; self.opener = opener; self.waiter = waiter; self.session = session
         self.distributions = distributions; self.packageRoutes = packageRoutes
-        self.allowsReplacement = allowsReplacement; self.allowsPackages = allowsPackages
+        self.promptReplacement = allowsReplacement; self.allowsPackages = allowsPackages; self.helper = helper
     }
 
+    /// The helper is registered, approved and wanted right now.
+    public var helperActive: Bool { helper?.isActive == true }
+    /// Root-owned apps can be replaced: through the helper, or macOS's prompt when that is switched on.
+    public var allowsReplacement: Bool { promptReplacement || helperActive }
+    /// The replacer for an update: the helper when it is on, else macOS's prompt.
+    var updateReplacer: any PrivilegedReplacing { helper.flatMap { $0.isActive ? HelperPrivilegedReplacer(helper: $0) : nil } ?? replacer }
+
     /// The real macOS pieces, with the chosen parts switched on.
-    public static func system(replacement: Bool, packages: Bool) -> AdminUpdatePath {
+    public static func system(replacement: Bool, packages: Bool, helper: (any PrivilegedHelperServing)? = nil) -> AdminUpdatePath {
         AdminUpdatePath(replacer: WorkspacePrivilegedReplacer(), packages: SystemPackageVerifier(), opener: SystemInstallerOpener(),
                         waiter: VersionPollingWaiter(), session: ConsoleSessionCheck(),
-                        allowsReplacement: replacement, allowsPackages: packages)
+                        allowsReplacement: replacement, allowsPackages: packages, helper: helper)
     }
 
     /// The real pieces for whichever parts are switched on (environment variable or CLI flag); nil when neither is.
@@ -559,6 +606,9 @@ public struct AdminUpdatePath: Sendable {
                                  environment: [String: String] = ProcessInfo.processInfo.environment) -> AdminUpdatePath? {
         let replacement = adminFlag || AdminUpdateFlag.isEnabled(environment: environment)
         let packages = packageFlag || AdminUpdateFlag.isPackageEnabled(environment: environment)
-        return replacement || packages ? system(replacement: replacement, packages: packages) : nil
+        // The helper is used whenever it is approved (read at each use).
+        let helper = XPCPrivilegedHelper()
+        return replacement || packages || helper.isActive
+            ? system(replacement: replacement, packages: packages, helper: helper) : nil
     }
 }

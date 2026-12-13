@@ -33,7 +33,9 @@ esac
 if "$universal"; then build_args+=(--arch arm64 --arch x86_64); fi
 # Some SwiftPM versions honour only the last repeated --product. Explicitly build
 # the GUI afterwards so both products exist on those versions too.
-swift build "${build_args[@]}" --product PatchedApp --product patched
+swift build "${build_args[@]}" --product PatchedApp --product patched --product PatchedHelper
+swift build "${build_args[@]}" --product patched
+swift build "${build_args[@]}" --product PatchedHelper
 swift build "${build_args[@]}" --product PatchedApp
 bin_dir=$(swift build "${build_args[@]}" --show-bin-path)
 build_number=$(git rev-list --count HEAD)
@@ -44,7 +46,12 @@ app="$stage/Patched.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers"
 cp "$bin_dir/PatchedApp" "$app/Contents/MacOS/Patched"
 cp "$bin_dir/patched" "$app/Contents/Helpers/patched"
-chmod 755 "$app/Contents/MacOS/Patched" "$app/Contents/Helpers/patched"
+# The privileged helper: a launch daemon the app registers with SMAppService (see THREAT-MODEL.md).
+cp "$bin_dir/PatchedHelper" "$app/Contents/MacOS/PatchedHelper"
+mkdir -p "$app/Contents/Library/LaunchDaemons"
+cp "$PACKAGING_ROOT/packaging/im.patched.helper.plist" "$app/Contents/Library/LaunchDaemons/im.patched.helper.plist"
+/usr/bin/plutil -lint "$app/Contents/Library/LaunchDaemons/im.patched.helper.plist" > /dev/null
+chmod 755 "$app/Contents/MacOS/Patched" "$app/Contents/Helpers/patched" "$app/Contents/MacOS/PatchedHelper"
 # The app icon is generated from the brand PNG, so no binary icon file is kept in the repository.
 icon_source="$PACKAGING_ROOT/packaging/brand/app-icon-1024.png"
 [[ -f "$icon_source" ]] || { printf 'Missing brand icon: %s\n' "$icon_source" >&2; exit 1; }
@@ -65,8 +72,10 @@ else
     sign_args+=(--timestamp=none -s -)
 fi
 /usr/bin/codesign "${sign_args[@]}" --identifier im.patched.cli "$app/Contents/Helpers/patched"
+/usr/bin/codesign "${sign_args[@]}" --identifier im.patched.helper "$app/Contents/MacOS/PatchedHelper"
 /usr/bin/codesign "${sign_args[@]}" "$app"
 /usr/bin/codesign --verify --strict --verbose=2 "$app/Contents/Helpers/patched"
+/usr/bin/codesign --verify --strict --verbose=2 "$app/Contents/MacOS/PatchedHelper"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$app"
 # A pinned build must be signed by the team it pins, or it would refuse its own next release.
 if [[ -n "$release_team_id" ]]; then packaging_require_signing_team "$app" "$release_team_id"; fi

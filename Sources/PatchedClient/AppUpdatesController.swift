@@ -683,6 +683,9 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     public let adminUpdatesEnabled: Bool
     /// `.pkg` updates handed to Apple's Installer, which asks for the password. On unless PATCHED_ENABLE_PKG_UPDATES=0.
     public let packageUpdatesEnabled: Bool
+    /// The privileged helper is approved and on: apps that need admin rights, and installer packages, are then
+    /// ordinary updates (Update All and automatic runs include them). Read when rows are made. Fixtures: off.
+    public var helperActive: @MainActor () -> Bool = { false }
 
     /// A newer Patched release, when one was found by the last check that could tell. Notify-only.
     @Published public private(set) var selfUpdate: SelfUpdate?
@@ -850,8 +853,11 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         // no check makes a request or touches a cache it was not given.
         let curatedCatalogue: any CuratedCatalogueProviding = curated
             ?? (RealStateTripwire.isActive ? BaselineCatalogueProvider() : CuratedCatalogueProvider(fetcher: fetcher))
-        let installer = LazyInstaller(state, admin: adminUpdates || packageUpdates
-                                      ? AdminUpdatePath.system(replacement: adminUpdates, packages: packageUpdates) : nil)
+        // The privileged helper is part of the admin path whenever this build can have one; it is used only while
+        // it is registered, approved and wanted (read at each use).
+        let helper = XPCPrivilegedHelper()
+        let installer = LazyInstaller(state, admin: AdminUpdatePath.system(replacement: adminUpdates, packages: packageUpdates,
+                                                                            helper: helper))
         // Read the catalogue from the state folder actually in use (as the CLI does), so the app and
         // the CLI never apply different ignore rules while a migration is held back.
         @Sendable func catalogueURL() -> URL {
@@ -879,6 +885,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                 try UserCatalogue.setIgnored(ignored, bundleID: bundleID, at: catalogueURL())
             },
             installer: installer, adminUpdates: adminUpdates, packageUpdates: packageUpdates)
+        controller.helperActive = { helper.isActive }
         controller.setupProbe = { state.problem }
         controller.installerState = state
         controller.urlOpener = WorkspaceURLOpener()
@@ -2519,7 +2526,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     private func makeRow(_ outcome: AppCheckOutcome, icon: LocalInstalledIcon?) -> AppUpdateRow {
         learnAdminEarly(outcome)
         var row = Self.makeRow(outcome, icon: icon, adminUpdates: adminUpdatesEnabled, packageUpdates: packageUpdatesEnabled,
-                               needsAdmin: needsAdminPaths.contains(outcome.app.path))
+                               needsAdmin: needsAdminPaths.contains(outcome.app.path), helper: helperActive())
         if outcome.noSourceReason == .thisApp { row.selfUpdateVersion = selfUpdate?.version }
         applyUpdateWait(&row, now: updateWaitNow())
         return row
@@ -2565,7 +2572,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// what this test added, so a refusal-learned entry is kept.
     private func learnAdminEarly(_ outcome: AppCheckOutcome) {
         guard case .updateAvailable(let offer) = outcome.result, !outcome.isAppStoreUpdate, outcome.installable,
-              offer.format != .pkg else { return }
+              !offer.installsPackage else { return }
         let path = outcome.app.path
         if likelyNeedsAdmin(path) {
             if !needsAdminPaths.contains(path) { needsAdminPaths.insert(path); earlyAdminPaths.insert(path) }
@@ -2583,7 +2590,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     }
 
     nonisolated static func makeRow(_ outcome: AppCheckOutcome, icon: LocalInstalledIcon?, adminUpdates: Bool = false,
-                                    packageUpdates: Bool = false, needsAdmin: Bool = false) -> AppUpdateRow {
+                                    packageUpdates: Bool = false, needsAdmin: Bool = false, helper: Bool = false) -> AppUpdateRow {
         let app = outcome.app
         let installed = versionText(short: app.shortVersion, build: app.build)
         var latest: String?
@@ -2597,15 +2604,17 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             latest = offer.displayVersion
             if outcome.isAppStoreUpdate { status = .appStoreUpdate }
             else if !outcome.installable { status = .notInstallable }
-            else if offer.format == .pkg && packageUpdates { status = .updateAvailable; privilege = .installer }
-            else if offer.format == .pkg { status = .packageUnsupported }
+            // With the helper on, Patched installs these like any other update: no prompt, no Installer window.
+            else if helper && (!offer.installsPackage || packageUpdates) { status = .updateAvailable }
+            else if offer.installsPackage && packageUpdates { status = .updateAvailable; privilege = .installer }
+            else if offer.installsPackage { status = .packageUnsupported }
             else if needsAdmin && hasVendorPackage(outcome, format: offer.format, packageUpdates: packageUpdates) {
                 // Known to need admin rights, with a developer package: that comes before the experimental replacement.
                 status = .updateAvailable; privilege = .vendorPackage
             }
             else { status = .updateAvailable; privilege = adminUpdates && needsAdmin ? .admin : .standard }
         }
-        let manualAdmin = needsAdmin && !adminUpdates && status == .updateAvailable && privilege == .standard
+        let manualAdmin = needsAdmin && !adminUpdates && !helper && status == .updateAvailable && privilege == .standard
         let source = outcome.isAppStoreUpdate || outcome.source?.isAppStore == true ? "App Store"
             : (outcome.source.map { $0.kind + (outcome.lowConfidence ? "?" : "") } ?? "—")
         var row = AppUpdateRow(name: app.name, path: app.path, bundleID: app.bundleID, icon: icon,

@@ -119,6 +119,7 @@ struct PatchedApp: App {
                     appDelegate.reopen.open()
                     NSApp.activate(ignoringOtherApps: true)
                 }
+                Button("User Guide and FAQ") { session.openHelpPage() }
                 Divider()
                 Button("Patched Release Notes") { session.openReleaseNotes() }
             }

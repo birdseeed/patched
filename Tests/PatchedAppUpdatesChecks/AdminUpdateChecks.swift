@@ -312,7 +312,18 @@ final class AdminBox: @unchecked Sendable {
             let text = try String(contentsOfFile: sources.path + "/" + relative, encoding: .utf8)
             if text.contains("AdminInteraction(") { makers.append(relative) }
         }
-        try expect(makers.sorted() == ["PatchedClient/AppUpdatesController.swift", "UpdateInstaller/CommandLineConsent.swift"], "consent created in \(makers.sorted())")
+        try expect(makers.sorted() == ["PatchedClient/AppUpdatesController.swift", "UpdateInstaller/AdminTransaction.swift",
+                                       "UpdateInstaller/CommandLineConsent.swift"], "consent created in \(makers.sorted())")
+        // The one exception: an approved privileged helper stands in for the click (the administrator approved it once).
+        // The installer makes consent exactly once, and only inside the helper-active branch.
+        let transaction = try String(contentsOfFile: sources.path + "/UpdateInstaller/AdminTransaction.swift", encoding: .utf8)
+        try expect(transaction.components(separatedBy: "AdminInteraction(").count == 2, "AdminTransaction makes consent more than once")
+        try expect(transaction.contains("""
+                if adminPath.helperActive {
+                    guard packages ? adminPath.allowsPackages : true else { return nil }
+                    return AdminConsent(path: adminPath, interaction: interaction ?? AdminInteraction())
+                }
+        """), "AdminTransaction makes consent outside the helper-active branch")
         // The CLI decides consent only through CommandLineUpdates, and its --all loop asks for the batch scope.
         let cli = try String(contentsOfFile: sources.path + "/PatchedCLI/main.swift", encoding: .utf8)
         try expect(cli.contains("install(outcome, installer: installer, scope: .all)") && !cli.contains("admin: "), "CLI bypasses CommandLineUpdates")
