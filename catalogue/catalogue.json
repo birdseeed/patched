@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "serial": 2,
+  "serial": 3,
   "expires": "2027-06-30T00:00:00Z",
   "apps": [
     {
@@ -12,6 +12,11 @@
       "bundleID": "com.mitchellh.ghostty",
       "note": "Ghostty: pins a Sparkle key but sets its feed at runtime",
       "source": { "sparkle": "https://release.files.ghostty.org/appcast.xml" }
+    },
+    {
+      "bundleID": "io.tailscale.ipn.macsys",
+      "note": "Tailscale (standalone download): pins a Sparkle key but sets its feed at runtime",
+      "source": { "sparkle": "https://pkgs.tailscale.com/stable/appcast.xml" }
     },
     {
       "bundleID": "com.google.Chrome",
