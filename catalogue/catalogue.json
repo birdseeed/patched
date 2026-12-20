@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "serial": 3,
+  "serial": 4,
   "expires": "2027-06-30T00:00:00Z",
   "apps": [
     {
@@ -32,6 +32,31 @@
       "bundleID": "com.apple.IconComposer",
       "note": "Apple's Icon Composer; the cask names it only in zap paths, so the match was unconfirmed",
       "source": { "homebrewCask": "icon-composer" }
+    },
+    {
+      "bundleID": "com.microsoft.Excel",
+      "note": "Microsoft Excel (Microsoft's installer package); the cask names it only in zap paths, so the match was unconfirmed",
+      "source": { "homebrewCask": "microsoft-excel" }
+    },
+    {
+      "bundleID": "com.microsoft.Word",
+      "note": "Microsoft Word (Microsoft's installer package); the cask names it only in zap paths, so the match was unconfirmed",
+      "source": { "homebrewCask": "microsoft-word" }
+    },
+    {
+      "bundleID": "com.microsoft.Powerpoint",
+      "note": "Microsoft PowerPoint (Microsoft's installer package); the cask names it only in zap paths, so the match was unconfirmed",
+      "source": { "homebrewCask": "microsoft-powerpoint" }
+    },
+    {
+      "bundleID": "com.microsoft.Outlook",
+      "note": "Microsoft Outlook (Microsoft's installer package); the cask names it only in zap paths, so the match was unconfirmed",
+      "source": { "homebrewCask": "microsoft-outlook" }
+    },
+    {
+      "bundleID": "com.microsoft.onenote.mac",
+      "note": "Microsoft OneNote (Microsoft's installer package); the cask names it only in zap paths, so the match was unconfirmed",
+      "source": { "homebrewCask": "microsoft-onenote" }
     },
     {
       "bundleID": "com.apple.SFSymbols",
