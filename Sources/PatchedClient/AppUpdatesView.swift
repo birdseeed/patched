@@ -212,7 +212,7 @@ private struct AppUpdateRowView: View {
                 }
                 // The captions above already say why; only a failure adds to them.
                 if let result = row.result, !((row.needsManualAdmin || row.privilege == .vendorPackage) && result.kind == .info) {
-                    Text(verbatim: result.text).font(.footnote)
+                    Text(verbatim: controller.resultText(row) ?? result.text).font(.footnote)
                         .foregroundStyle(result.kind == .failure ? Color.red : (result.kind == .success ? Color.green : Color.secondary))
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }

@@ -89,6 +89,26 @@ func registerHelperChecks() {
         try expect(!HelperPolicy.isDowngrade(packageVersion: "135.0.1", installedShort: "134.0"), "newer package")
     }
 
+    check("helper downgrade check: the app's own version wins over a fixed package label; the label is used only without one") {
+        // UniFi Endpoint 4.4.1: <pkg-ref version="1.0">, PackageInfo <bundle CFBundleShortVersionString="4.4.1">.
+        let unifi = PackageDistribution.Versions(packageRefs: ["1.0"])
+        let found = HelperPolicy.versionsToCheck(distribution: unifi, components: ["4.4.1"])
+        try expectEqual(found, ["4.4.1"])
+        try expect(!found.contains { HelperPolicy.isDowngrade(packageVersion: $0, installedShort: "4.3.1") }, "4.4.1 refused over 4.3.1")
+        // An older app inside a package with a high label is still a downgrade.
+        let high = PackageDistribution.Versions(packageRefs: ["99.0"])
+        try expect(HelperPolicy.versionsToCheck(distribution: high, components: ["4.3.0"])
+            .contains { HelperPolicy.isDowngrade(packageVersion: $0, installedShort: "4.3.1") }, "older app accepted")
+        // Distribution <bundle> versions count as the app's own too.
+        let withBundle = PackageDistribution.Versions(packageRefs: ["1.0"], bundles: ["135.0.1"])
+        try expectEqual(HelperPolicy.versionsToCheck(distribution: withBundle, components: []), ["135.0.1"])
+        // No app version anywhere: the package label is all there is, and a low one is still refused.
+        let labelOnly = HelperPolicy.versionsToCheck(distribution: unifi, components: [])
+        try expectEqual(labelOnly, ["1.0"])
+        try expect(labelOnly.contains { HelperPolicy.isDowngrade(packageVersion: $0, installedShort: "4.3.1") }, "label-only 1.0 accepted")
+        try expectEqual(HelperPolicy.versionsToCheck(distribution: PackageDistribution.Versions(), components: []), [])
+    }
+
     check("helper replies carry the refusal code, which the client turns back into the same refusal") {
         let reply = HelperPolicy.reply(InstallRefusal.notNewer("2.0 is not newer"))
         try expect(reply.hasPrefix("not_newer\t"), reply)

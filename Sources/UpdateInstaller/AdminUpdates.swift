@@ -365,6 +365,11 @@ public enum PackageDistribution {
         public var packageRefs: [String] = []
         /// `<bundle id="BUNDLE" CFBundleShortVersionString="…">`, the app's own version, when the Distribution says.
         public var bundles: [String] = []
+
+        public init(packageRefs: [String] = [], bundles: [String] = []) {
+            self.packageRefs = packageRefs
+            self.bundles = bundles
+        }
     }
 
     /// Every version the Distribution gives for `bundleID`. Repeated entries (a `pkg-ref` in a choice and again

@@ -377,7 +377,8 @@ let codexFeed = URL(string: "https://persistent.oaistatic.com/codex-app-prod/app
 func builtInWorld() throws -> FakeFetcher {
     let xml = String(data: try fixture("appcast-realistic.xml"), encoding: .utf8)!.replacingOccurrences(of: "ED2500SIG==", with: edSignature64)
     return FakeFetcher([codexFeed.absoluteString: .success(Data(xml.utf8)),
-                        "https://release.files.ghostty.org/appcast.xml": .success(Data(xml.utf8))])
+                        "https://release.files.ghostty.org/appcast.xml": .success(Data(xml.utf8)),
+                        "https://pkgs.tailscale.com/stable/appcast.xml": .success(Data(xml.utf8))])
 }
 check("built-in catalogue: a pinned app with no SUFeedURL resolves to the built-in Sparkle feed") {
     let checker = try await makeChecker(try builtInWorld())
@@ -390,6 +391,11 @@ check("built-in catalogue: a pinned app with no SUFeedURL resolves to the built-
     try expect(lines.contains { $0.hasPrefix("curated catalogue: entry for com.openai.codex -> sparkle ") && $0.contains(codexFeed.absoluteString) }, "explain: \(lines)")
     let ghostty = await checker.checkOne(app("Ghostty", id: "com.mitchellh.ghostty", key: edKey))
     try expectEqual(ghostty.source, .sparkle(feed: URL(string: "https://release.files.ghostty.org/appcast.xml")!))
+    // Tailscale's standalone build pins a key and sets its feed at runtime; the Homebrew cask's .pkg carries no
+    // EdDSA signature, so without this feed the update was found but refused as unsigned.
+    let tailscale = await checker.checkOne(app("Tailscale", id: "io.tailscale.ipn.macsys", short: "1.0", build: "100", key: edKey))
+    try expectEqual(tailscale.source, .sparkle(feed: URL(string: "https://pkgs.tailscale.com/stable/appcast.xml")!))
+    try expect(tailscale.installable && tailscale.edSignatureBlock == nil, "signed Tailscale Sparkle offer should be installable")
 }
 check("built-in catalogue: the user's catalogue entry (source or ignore) wins; other apps are unaffected") {
     let world = try builtInWorld()

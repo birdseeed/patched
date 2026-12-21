@@ -216,6 +216,9 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     public struct Result: Equatable, Sendable {
         public let kind: ResultKind
         public let text: String
+        /// What the row says instead while another update or a run is still going, when `text` names a button that is
+        /// disabled until then. History keeps `text`.
+        public var whileBusy: String? = nil
     }
 
     public var id: String { path }
@@ -1025,6 +1028,13 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     }
     public func row(id: String) -> AppUpdateRow? { rows.first { $0.id == id } }
 
+    /// The row's result line as shown now: its `whileBusy` wording while a check, run or other update keeps its
+    /// Update button disabled, else its text.
+    public func resultText(_ row: AppUpdateRow) -> String? {
+        guard let result = row.result else { return nil }
+        if let busy = result.whileBusy, phase != .idle || isWorking { return busy }
+        return result.text
+    }
     /// Update is offered only for an installable available update, when nothing else is running.
     public func canUpdate(_ row: AppUpdateRow) -> Bool {
         phase == .idle && !isWorking && !installBlocked && row.activity == .idle && row.status == .updateAvailable
@@ -2254,7 +2264,10 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                 }
                 mutate(path) {
                     $0.activity = .idle
-                    $0.result = .init(kind: .info, text: String(localized: "\(name) is open. Choose Update to quit it, update and reopen it."))
+                    // During Update All every Update button stays disabled until the run ends, so until then the row
+                    // says when Update can be chosen rather than point at a greyed-out button.
+                    $0.result = .init(kind: .info, text: String(localized: "\(name) is open. Choose Update to quit it, update and reopen it."),
+                                      whileBusy: String(localized: "\(name) is open. When the current updates finish, choose Update to quit it, update and reopen it."))
                 }
                 return .skippedRunning
             }

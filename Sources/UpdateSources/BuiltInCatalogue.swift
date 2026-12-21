@@ -12,5 +12,7 @@ public enum BuiltInCatalogue {
         "com.openai.codex": .sparkle(feed: URL(string: "https://persistent.oaistatic.com/codex-app-prod/appcast.xml")!),
         // Ghostty
         "com.mitchellh.ghostty": .sparkle(feed: URL(string: "https://release.files.ghostty.org/appcast.xml")!),
+        // Tailscale (the standalone download, not the Mac App Store build)
+        "io.tailscale.ipn.macsys": .sparkle(feed: URL(string: "https://pkgs.tailscale.com/stable/appcast.xml")!),
     ]
 }

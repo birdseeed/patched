@@ -227,16 +227,17 @@ public final class HelperService: @unchecked Sendable {
             let scratch = work + "/distribution"
             guard mkdir(scratch, 0o700) == 0 else { throw InstallRefusal.io("cannot create \(scratch)") }
             let bundleID = installed.facts.bundleID
-            var found: [String] = []
+            var distribution = PackageDistribution.Versions()
             do {
                 let data = try distributions.distribution(ofPackageAt: copy, scratch: scratch)
-                let versions = try PackageDistribution.versions(in: data, bundleID: bundleID)
-                found += versions.bundles + versions.packageRefs
+                distribution = try PackageDistribution.versions(in: data, bundleID: bundleID)
             } catch let refusal as InstallRefusal where FileSafety.exists(scratch + "/expanded") {
                 // A component package has no Distribution; its PackageInfo is read below.
                 _ = refusal
             }
-            found += PackageDistribution.componentVersions(expandedAt: scratch + "/expanded", bundleID: bundleID)
+            let found = HelperPolicy.versionsToCheck(
+                distribution: distribution,
+                components: PackageDistribution.componentVersions(expandedAt: scratch + "/expanded", bundleID: bundleID))
             guard !found.isEmpty else {
                 throw InstallRefusal.packageVersionMismatch("the package does not say which version of \(bundleID) it installs")
             }

@@ -264,6 +264,29 @@ func advertised(_ apps: [InstalledApp], version: String = "2.0") -> Set<String> 
         try expect(notifier.posted == [UpdateAllSummary(updated: 1, failed: 1, skippedOpen: 1, needsAdmin: 2, openPaths: [open.path])], "summary: \(notifier.posted)")
     }
 
+    check("update-all: an open app skipped mid-run says Update comes after the run, then points at Update once it ends") {
+        let open = app("Alpha"), slow = app("Bravo")
+        let installer = FakeInstaller()
+        let gate = Gate()
+        installer.updateHandler = { outcome, _ in
+            if outcome.app.name == "Alpha" { throw InstallRefusal.appRunning("open") }
+            await gate.wait()
+            return AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", backupFolder: "/b")
+        }
+        let controller = makeController(outcomes: [open, slow].map { outcome($0, .updateAvailable(offer("2.0"))) }, installer: installer)
+        await runCheck(controller)
+        controller.updateAll()
+        for _ in 0..<200 where !updateEvents(installer).contains("update Bravo quit=false") { try await Task.sleep(nanoseconds: 5_000_000) }
+        let row = { controller.rows.first { $0.name == "Alpha" }! }
+        try expect(!controller.canUpdate(row()), "Update enabled mid-run")
+        try expect(controller.resultText(row()) == "Alpha is open. When the current updates finish, choose Update to quit it, update and reopen it.",
+                   "mid-run: \(controller.resultText(row()) ?? "nil")")
+        gate.open(); await controller.waitUntilIdle()
+        try expect(controller.canUpdate(row()), "Update still disabled after the run")
+        try expect(controller.resultText(row()) == "Alpha is open. Choose Update to quit it, update and reopen it.",
+                   "after: \(controller.resultText(row()) ?? "nil")")
+    }
+
     check("update-all summary text, and one summary notification per run, only from these entry points") {
         let full = UpdateAllSummary(updated: 3, failed: 0, skippedOpen: 1, needsAdmin: 1)
         try expect(full.text == "Updated 3 apps; 1 skipped because it is open; 1 needs admin", "text: \(full.text)")

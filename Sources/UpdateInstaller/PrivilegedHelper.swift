@@ -127,6 +127,15 @@ public enum HelperPolicy {
         return compare(newBuild, oldBuild) == .orderedDescending
     }
 
+    /// The versions a package is judged by for the downgrade check. The app's own versions
+    /// (`CFBundleShortVersionString` from a `<bundle>` in the Distribution or a component's PackageInfo) when the
+    /// package gives any, because those are what lands on disk. Only without them, the package's own version
+    /// (`<pkg-ref version>`), which some developers leave at a fixed label such as "1.0" (UniFi Endpoint).
+    public static func versionsToCheck(distribution: PackageDistribution.Versions, components: [String]) -> [String] {
+        let apps = distribution.bundles + components
+        return apps.isEmpty ? distribution.packageRefs : apps
+    }
+
     /// A version the package installs must not be older than the installed app's.
     public static func isDowngrade(packageVersion: String, installedShort: String?) -> Bool {
         guard let installedShort, !installedShort.isEmpty else { return false }
