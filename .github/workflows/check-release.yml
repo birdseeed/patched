@@ -12,6 +12,9 @@ on:
         description: Release to check, for example 0.6.7
         required: true
         type: string
+  # GitHub sometimes has no Mac free and gives up, so the latest release is tried again until it has its statement.
+  schedule:
+    - cron: '23 */6 * * *'
   # Changes to the check itself are tried on the latest release, without publishing a statement.
   pull_request:
     paths:
@@ -22,24 +25,23 @@ on:
 permissions: {}
 
 jobs:
-  check:
+  choose:
     if: github.repository == 'birdseeed/patched'
-    runs-on: xcode-27
-    timeout-minutes: 60
+    runs-on: ubuntu-latest
     permissions:
       contents: read
+      attestations: read
     outputs:
       version: ${{ steps.version.outputs.version }}
+      needed: ${{ steps.version.outputs.needed }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: Choose the release
         id: version
         env:
           EVENT: ${{ github.event_name }}
           TAG: ${{ github.event.release.tag_name }}
           INPUT: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           case "$EVENT" in
             release) version=${TAG#v};;
@@ -48,7 +50,27 @@ jobs:
                version=${latest##*/v};;
           esac
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a version: $version" >&2; exit 2; }
+          needed=true
+          if [[ "$EVENT" = schedule ]]; then
+            curl -fsSL --retry 3 -o release.zip "https://github.com/birdseeed/patched/releases/download/v$version/Patched-$version.zip"
+            if gh attestation verify release.zip --repo birdseeed/patched \
+                --signer-workflow birdseeed/patched/.github/workflows/check-release.yml \
+                --predicate-type https://patched.im/attestations/matches-source/v1; then needed=false; fi
+          fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: choose
+    if: needs.choose.outputs.needed == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       # The build writes Xcode's own path into each program, so it has to be where it was for the release.
       - name: Put the release's Xcode at /Applications/Xcode.app
         run: |
@@ -66,7 +88,7 @@ jobs:
           echo "::warning::This machine doesn't have Xcode build $wanted, so a difference may come from that alone."
       - name: Rebuild and compare
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.choose.outputs.version }}
         run: /bin/bash scripts/check-release.sh --report "$RUNNER_TEMP/report" "$VERSION" | tee "$RUNNER_TEMP/check.log"
         shell: bash
       - name: Summary
