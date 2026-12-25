@@ -429,8 +429,10 @@ gh attestation verify Patched-<version>.dmg --repo birdseeed/patched \
 ```
 
 To trust neither me nor GitHub's build, do the same check on your own Mac. It needs
-Apple silicon and Xcode, preferably the version in
-[`packaging/xcode-version.txt`](packaging/xcode-version.txt):
+Apple silicon and the Xcode version in
+[`packaging/xcode-version.txt`](packaging/xcode-version.txt), at
+`/Applications/Xcode.app` (another version, or another place, builds a slightly
+different app):
 
 ```sh
 /bin/bash scripts/check-release.sh <version>

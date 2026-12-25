@@ -1,5 +1,6 @@
 """Checks for scripts/compare-release-app.py, with small made-up apps. Run: python3 -I Tests/CompareReleaseChecks.py"""
 import json
+import re
 import shutil
 import struct
 import subprocess
@@ -40,11 +41,11 @@ def program(blob, code=b'code' * 64, memory=None):
 
 
 def app(folder, build, team, blob, **options):
+    values = {'VERSION': (ROOT / 'VERSION').read_text().strip(), 'BUILD_NUMBER': build, 'RELEASE_TEAM_ID': team}
+    template = (ROOT / 'packaging/Info.plist.template').read_text(encoding='utf-8')
     files = {PROGRAM: program(blob, **options), 'Contents/Resources/AppIcon.icns': b'icon',
              'Contents/_CodeSignature/CodeResources': blob[-8:],
-             'Contents/Info.plist': (ROOT / 'packaging/Info.plist.template').read_text(encoding='utf-8')
-             .replace('@VERSION@', (ROOT / 'VERSION').read_text().strip()).replace('@BUILD_NUMBER@', build)
-             .replace('@RELEASE_TEAM_ID@', team).encode()}
+             'Contents/Info.plist': re.sub('@([A-Z_]+)@', lambda match: values[match[1]], template).encode()}
     for name, data in files.items():
         (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(data)

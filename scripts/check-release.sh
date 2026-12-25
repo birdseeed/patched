@@ -8,7 +8,8 @@
 #                  differ, the rebuilt app and its build log.
 # It downloads the release, builds the same version from source in a temporary folder and compares the two. Nothing
 # is installed and no certificate is needed. It needs a Mac with Apple silicon and Xcode, ideally the version in
-# packaging/xcode-version.txt: another version can produce a different app from the same source.
+# packaging/xcode-version.txt, at /Applications/Xcode.app: another version, or the same one in another place, produces
+# a different app from the same source.
 # Exit 0: the release matches the source. Exit 1: it does not. Exit 2: the check could not be done.
 set -euo pipefail
 scripts=$(CDPATH='' cd -- "$(/usr/bin/dirname -- "$0")" && pwd -P)
@@ -112,6 +113,12 @@ if [[ -f "$files/$pkg" ]]; then
     /usr/bin/grep -q 'install-location="/Applications"' "$work/package/Patched-app.pkg/PackageInfo" \
         || mismatch "$pkg does not install into /Applications"
     same_app "$work/package/Patched-app.pkg/Payload/Patched.app" "$pkg"
+    # Unpacking without admin rights drops the setuid and setgid bits that an install would set, so read the package's
+    # own lists for those.
+    /usr/sbin/pkgutil --expand "$files/$pkg" "$work/package-lists" \
+        && /usr/bin/tar -tvf "$work/package-lists/Patched-app.pkg/Payload" > "$work/modes.txt" \
+        && /usr/bin/lsbom -p M "$work/package-lists/Patched-app.pkg/Bom" >> "$work/modes.txt" || stop "$pkg could not be listed"
+    if /usr/bin/grep -qE '^.{3}[sS]|^.{6}[sS]' "$work/modes.txt"; then mismatch "$pkg installs a program with extra rights (setuid or setgid)"; fi
     printf '%s holds the same app and runs no scripts.\n' "$pkg"
 fi
 
@@ -139,6 +146,7 @@ if [[ -z "${DEVELOPER_DIR:-}" && -n "$wanted" ]]; then
 fi
 toolchain=$(/usr/bin/xcodebuild -version | /usr/bin/tr '\n' ' ') || stop "Xcode is not installed or not selected"
 printf 'Building with %s(the release used build %s)\n' "$toolchain" "${wanted:-unknown}"
+xcode_path=$(/usr/bin/xcode-select -p)
 printf 'macOS %s, %s cores\n' "$(/usr/bin/sw_vers -productVersion) $(/usr/bin/sw_vers -buildVersion)" "$(/usr/sbin/sysctl -n hw.ncpu)"
 xcrun swift --version 2>&1
 
@@ -176,6 +184,8 @@ case "$result" in
     1) printf '\nDOES NOT MATCH: Patched %s differs from a build of commit %s.\n' "$version" "$commit"
        if [[ "$toolchain" != *"Build version ${wanted:-unknown}"* ]]; then
            printf 'This Mac used a different Xcode from the release, which can cause this on its own.\n'
+       elif [[ "$xcode_path" != /Applications/Xcode.app/Contents/Developer ]]; then
+           printf 'Xcode is at %s, not /Applications/Xcode.app as it was for the release. That causes this on its own.\n' "$xcode_path"
        fi;;
     *) exit 2;;
 esac
