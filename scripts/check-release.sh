@@ -17,7 +17,8 @@ repository=https://github.com/birdseeed/patched
 team=Y9352JY7U8
 usage() { /usr/bin/sed -n '2,9s/^# //p' "$0"; }
 stop() { printf 'Could not check the release: %s\n' "$1" >&2; exit 2; }
-mismatch() { printf 'DOES NOT MATCH: %s\n' "$1" >&2; exit 1; }
+verdict=""
+mismatch() { verdict=1; printf 'DOES NOT MATCH: %s\n' "$1" >&2; exit 1; }
 
 assets="" source="" report="" version=""
 while [[ $# -gt 0 ]]; do
@@ -44,11 +45,15 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/patched-check.XXXXXX")
 work=$(CDPATH='' cd -- "$work" && pwd -P)
 mounted=""
 cleanup() {
+    local status=$?
+    # A command that failed unexpectedly is not a finding about the release.
+    if [[ $status -ne 0 && -z "$verdict" ]]; then status=2; fi
     if [[ -n "$mounted" ]] && ! /usr/bin/hdiutil detach -quiet "$mounted" && ! /usr/bin/hdiutil detach -quiet -force "$mounted"; then
         printf 'Could not detach %s; leaving %s in place.\n' "$mounted" "$work" >&2
-        return
+        exit "$status"
     fi
     rm -rf "$work"
+    exit "$status"
 }
 trap cleanup EXIT
 
@@ -181,7 +186,8 @@ PY
 fi
 case "$result" in
     0) printf '\nMATCH: Patched %s was built from commit %s.\n' "$version" "$commit";;
-    1) printf '\nDOES NOT MATCH: Patched %s differs from a build of commit %s.\n' "$version" "$commit"
+    1) verdict=1
+       printf '\nDOES NOT MATCH: Patched %s differs from a build of commit %s.\n' "$version" "$commit"
        if [[ "$toolchain" != *"Build version ${wanted:-unknown}"* ]]; then
            printf 'This Mac used a different Xcode from the release, which can cause this on its own.\n'
        elif [[ "$xcode_path" != /Applications/Xcode.app/Contents/Developer ]]; then
