@@ -4,7 +4,8 @@
 #   <version>      The release to check, for example 0.6.7.
 #   --assets DIR   Check the files in DIR instead of downloading the release (used before publishing).
 #   --source DIR   Build the last commit of this local clone instead of the release's tag on GitHub.
-#   --report DIR   Also write report.json and checksums.txt (the files that passed) into this new folder.
+#   --report DIR   Also write report.json into this new folder, with checksums.txt (the files that passed) or, if they
+#                  differ, the rebuilt app and its build log.
 # It downloads the release, builds the same version from source in a temporary folder and compares the two. Nothing
 # is installed and no certificate is needed. It needs a Mac with Apple silicon and Xcode, ideally the version in
 # packaging/xcode-version.txt: another version can produce a different app from the same source.
@@ -13,7 +14,7 @@ set -euo pipefail
 scripts=$(CDPATH='' cd -- "$(/usr/bin/dirname -- "$0")" && pwd -P)
 repository=https://github.com/birdseeed/patched
 team=Y9352JY7U8
-usage() { /usr/bin/sed -n '2,8s/^# //p' "$0"; }
+usage() { /usr/bin/sed -n '2,9s/^# //p' "$0"; }
 stop() { printf 'Could not check the release: %s\n' "$1" >&2; exit 2; }
 mismatch() { printf 'DOES NOT MATCH: %s\n' "$1" >&2; exit 1; }
 
@@ -138,6 +139,8 @@ if [[ -z "${DEVELOPER_DIR:-}" && -n "$wanted" ]]; then
 fi
 toolchain=$(/usr/bin/xcodebuild -version | /usr/bin/tr '\n' ' ') || stop "Xcode is not installed or not selected"
 printf 'Building with %s(the release used build %s)\n' "$toolchain" "${wanted:-unknown}"
+printf 'macOS %s, %s cores\n' "$(/usr/bin/sw_vers -productVersion) $(/usr/bin/sw_vers -buildVersion)" "$(/usr/sbin/sysctl -n hw.ncpu)"
+xcrun swift --version 2>&1
 
 printf '==> Build\n'
 env -u SIGNING_IDENTITY -u RELEASE_TEAM_ID -u NOTARY_PROFILE /bin/bash "$work/source/scripts/build-app.sh" > "$work/build.log" 2>&1 || {
@@ -160,7 +163,13 @@ with open(output, 'w') as file:
                'rebuiltWith': {'xcode': toolchain.strip(), 'macOS': macos}, **result}, file, indent=2)
     file.write('\n')
 PY
-    if [[ $result -eq 0 ]]; then cp "$work/checksums.txt" "$report/checksums.txt"; fi
+    if [[ $result -eq 0 ]]; then
+        cp "$work/checksums.txt" "$report/checksums.txt"
+    else
+        # Kept so the difference can be looked into.
+        cp "$work/build.log" "$report/build.log"
+        /usr/bin/ditto -c -k --keepParent "$work/source/dist/Patched.app" "$report/rebuilt.zip"
+    fi
 fi
 case "$result" in
     0) printf '\nMATCH: Patched %s was built from commit %s.\n' "$version" "$commit";;
