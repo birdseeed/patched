@@ -79,7 +79,11 @@ requirement="=anchor apple generic and certificate 1[field.1.2.840.113635.100.6.
 printf 'Signed by Team ID %s and unchanged since.\n' "$team"
 
 # The disk image and package must hold exactly the app in the zip, so comparing that one app covers them all.
-same_app() { /usr/bin/diff -r "$app" "$1" > /dev/null || mismatch "the app in $2 is not the one in $zip"; }
+permissions() { (cd "$1" && for mode in 0111 0022 06000; do printf '%s\n' "$mode"; /usr/bin/find . -perm +"$mode" | LC_ALL=C /usr/bin/sort; done); }
+same_app() {
+    /usr/bin/diff -r "$app" "$1" > /dev/null || mismatch "the app in $2 is not the one in $zip"
+    [[ "$(permissions "$app")" = "$(permissions "$1")" ]] || mismatch "the app in $2 has different file permissions from the one in $zip"
+}
 mkdir "$work/image"
 /usr/bin/hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$work/image" "$files/$dmg" || stop "$dmg did not open"
 mounted="$work/image"
@@ -92,10 +96,13 @@ mounted=""
 printf '%s holds the same app.\n' "$dmg"
 if [[ -f "$files/$pkg" ]]; then
     /usr/sbin/pkgutil --expand-full "$files/$pkg" "$work/package" || stop "$pkg did not open"
-    # Nothing in it may run during installation, and it may install nothing but the app.
+    # Nothing in it may run during installation, and it may install nothing but the app. productbuild writes the oldest
+    # macOS it allows as a volume-check that only lists versions; that exact form is set aside, any other is refused.
+    /usr/bin/perl -0777 -pe 's{<volume-check>\s*<allowed-os-versions>\s*<os-version min="[0-9.]+"/>\s*</allowed-os-versions>\s*</volume-check>}{}' \
+        "$work/package/Distribution" > "$work/distribution.xml"
     if [[ -n "$(/usr/bin/find "$work/package" -name Scripts -not -path '*/Payload/*')" ]] \
-        || /usr/bin/grep -rqiE '<(script|installation-check|volume-check|preinstall|postinstall)' \
-            "$work/package/Distribution" "$work/package/Patched-app.pkg/PackageInfo"; then
+        || /usr/bin/grep -rqiE '<(script|installation-check|volume-check|preinstall|postinstall)|system\.run|allow-external-scripts' \
+            "$work/distribution.xml" "$work/package/Patched-app.pkg/PackageInfo"; then
         mismatch "$pkg runs a script when it is installed"
     fi
     [[ "$(/usr/bin/find "$work/package" -name PackageInfo -not -path '*/Payload/*')" = "$work/package/Patched-app.pkg/PackageInfo" \
@@ -138,7 +145,7 @@ env -u SIGNING_IDENTITY -u RELEASE_TEAM_ID -u NOTARY_PROFILE /bin/bash "$work/so
 
 printf '==> Compare\n'
 result=0
-/usr/bin/python3 -I "$scripts/compare-release-app.py" --source "$work/source" --team "$team" \
+/usr/bin/python3 -I "$scripts/compare-release-app.py" --source "$work/source" --linked "$work/source/.build/release" --team "$team" \
     --report "$work/compare.json" "$app" "$work/source/dist/Patched.app" || result=$?
 if [[ -n "$report" && -f "$work/compare.json" ]]; then
     /usr/bin/python3 -I - "$work/compare.json" "$report/report.json" "$version" "$commit" "$toolchain" \

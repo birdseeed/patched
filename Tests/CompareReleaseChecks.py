@@ -13,7 +13,7 @@ TEAM = 'ABCDE12345'
 PROGRAM = 'Contents/MacOS/Patched'
 
 
-def signature(certificate, entitlements=b'<plist/>', flags=0x10000, extra=b''):
+def signature(certificate, entitlements=b'<plist/>', flags=0x10000, leftover=b'\0' * 32):
     name = b'im.patched.app\0'
     directory = bytearray(96) + name
     struct.pack_into('>IIIIII', directory, 0, 0xFADE0C02, len(directory), 0x20500, flags, 0, 96)
@@ -26,7 +26,7 @@ def signature(certificate, entitlements=b'<plist/>', flags=0x10000, extra=b''):
         index += struct.pack('>II', slot, offset + len(body))
         body += part
     blob = struct.pack('>III', 0xFADE0CC0, offset + len(body), len(parts)) + index + body
-    return blob + b'\0' * 32 + extra
+    return blob + leftover
 
 
 def program(blob, code=b'code' * 64, memory=None):
@@ -52,6 +52,10 @@ def app(folder, build, team, blob, **options):
     return folder
 
 
+# Longer than the real signature, as the linker's is; codesign leaves its end behind.
+LINKER_SIGNATURE = signature(b'linker' * 9000, leftover=b'')
+
+
 def check(name, expected, change=lambda release: None, text='', signed=None, **options):
     with tempfile.TemporaryDirectory() as temporary:
         stage = Path(temporary).resolve()
@@ -59,8 +63,10 @@ def check(name, expected, change=lambda release: None, text='', signed=None, **o
         release = app(stage / 'release.app', '361', TEAM, signed or signature(b'certificate' * 2000), **options)
         (release / 'Contents/CodeResources').write_bytes(b'ticket')
         rebuilt = app(stage / 'rebuilt.app', '54', '', signature(b'', flags=0x10002))
+        (stage / 'linked').mkdir()
+        (stage / 'linked/PatchedApp').write_bytes(program(LINKER_SIGNATURE))
         change(release)
-        result = subprocess.run([sys.executable, '-I', SCRIPT, '--source', ROOT, '--team', TEAM, '--report',
+        result = subprocess.run([sys.executable, '-I', SCRIPT, '--source', ROOT, '--linked', stage / 'linked', '--team', TEAM, '--report',
                                  stage / 'report.json', release, rebuilt], capture_output=True, text=True)
         output = result.stdout + result.stderr
         assert result.returncode == expected, f'{name}: exit {result.returncode}\n{output}'
@@ -86,6 +92,7 @@ def add(name, data=b'x'):
 
 
 real = b'certificate' * 2000
+length = len(signature(real, leftover=b''))
 check('the same app signed with another certificate matches', 0)
 check('changed code', 1, code=b'c0de' * 64, text=f'{PROGRAM}: is different')
 check('changed resource', 1, edit('Contents/Resources/AppIcon.icns', b'icon', b'ic0n'), 'AppIcon.icns: is different')
@@ -97,7 +104,10 @@ check('link', 1, lambda release: (release / 'Contents/link').symlink_to('/etc'),
 check('not executable', 1, lambda release: (release / PROGRAM).chmod(0o644), 'only one of the two')
 check('other entitlements', 1, signed=signature(real, entitlements=b'<other/>'), text='different permissions')
 check('no hardened runtime', 1, signed=signature(real, flags=0), text='different permissions')
-check('data hidden after the signature', 1, signed=signature(real, extra=b'hidden'), text='data after its signature')
+check('data hidden after the signature', 1, signed=signature(real, leftover=b'hidden'), text='data after its signature')
+check('end of the linker signature left behind', 0, signed=signature(real, leftover=LINKER_SIGNATURE[length:] + b'\0' * 40))
+check('changed end of the linker signature', 1, signed=signature(real, leftover=b'x' + LINKER_SIGNATURE[length + 1:]),
+      text='data after its signature')
 check('data after the program', 1, lambda release: add(PROGRAM, (release / PROGRAM).read_bytes() + b'x')(release), 'outside its signature')
 check('odd memory size', 1, memory=0x100000, text='unexpected signature size')
 check('another Team ID', 1, edit('Contents/Info.plist', TEAM.encode(), b'ZZZZZ99999'), 'Info.plist: is different')

@@ -1,11 +1,13 @@
 """Compare a published Patched.app with one rebuilt from source. Used by check-release.sh.
 
-Usage: python3 -I compare-release-app.py --source DIR --team TEAMID [--report FILE] RELEASE.app REBUILT.app
+Usage: python3 -I compare-release-app.py --source DIR --linked DIR --team TEAMID [--report FILE] RELEASE.app REBUILT.app
 
 Every file must be byte-for-byte the same, apart from what only the developer's signing certificate and Apple's
 notarisation can produce:
 - In each program: the code signature itself, and the three size fields that say how long it is. What the signature
   says about the program (identifier, flags, hardened runtime, entitlements, launch constraints) must still match.
+  codesign writes over the longer signature the linker made and can leave the end of it behind; that must be exactly
+  what the linker wrote in the rebuilt program (--linked, the folder the source built into), or zeros.
 - Contents/_CodeSignature/CodeResources (the signature's list of the files compared here) and Contents/CodeResources
   (the notarisation ticket).
 - Info.plist, which must be exactly packaging/Info.plist.template filled in with the source's VERSION, the Team ID
@@ -22,6 +24,9 @@ import sys
 from pathlib import Path
 
 SIGNING_FILES = {'Contents/_CodeSignature/CodeResources', 'Contents/CodeResources'}
+# Each program in the app, and the name the build gives it.
+LINKED = {'Contents/MacOS/Patched': 'PatchedApp', 'Contents/MacOS/PatchedHelper': 'PatchedHelper',
+          'Contents/Helpers/patched': 'patched'}
 SIGNING_FOLDERS = {'Contents/_CodeSignature'}
 INFO = 'Contents/Info.plist'
 MACHO_64 = 0xFEEDFACF
@@ -80,12 +85,13 @@ def split_program(data):
     return bytes(program), data[start:]
 
 
-def signature_claims(blob):
+def signature_claims(blob, linker_signature):
     """What a signature says about its program, leaving out what depends on the certificate."""
     magic, length, count = struct.unpack_from('>III', blob, 0)
     if magic != 0xFADE0CC0 or length > len(blob):
         raise Unreadable('damaged signature')
-    if blob[length:].strip(b'\0'):
+    leftover = blob[length:]
+    if leftover.strip(b'\0') and leftover != linker_signature[length:len(blob)].ljust(len(leftover), b'\0'):
         raise Differs('has data after its signature')
     directories, others = set(), {}
     for index in range(count):
@@ -127,7 +133,7 @@ def expected_info(source, team, release_info):
     return re.sub('@([A-Z_]+)@', lambda match: values[match[1]], template).encode(), build
 
 
-def compare(release, rebuilt, source, team):
+def compare(release, rebuilt, source, linked, team):
     problems, checked, build = [], [], None
     (release_files, release_folders), (rebuilt_files, rebuilt_folders) = contents(release), contents(rebuilt)
     for name in sorted((release_files.keys() - rebuilt_files.keys()) - SIGNING_FILES):
@@ -147,7 +153,12 @@ def compare(release, rebuilt, source, team):
                 kind = 'filled in from the template'
             elif is_program(ours) and is_program(theirs):
                 (ours, our_signature), (theirs, their_signature) = split_program(ours), split_program(theirs)
-                if signature_claims(our_signature) != signature_claims(their_signature):
+                if ours != theirs:
+                    raise Differs('is different')
+                if name not in LINKED:
+                    raise Unreadable(f'{name} is a program this check does not know')
+                linker_signature = split_program((linked / LINKED[name]).read_bytes())[1]
+                if signature_claims(our_signature, linker_signature) != signature_claims(their_signature, linker_signature):
                     raise Differs('is signed with different permissions or options')
                 kind = 'identical apart from the signature'
             if ours != theirs:
@@ -162,13 +173,15 @@ def compare(release, rebuilt, source, team):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--source', type=Path, required=True)
+    parser.add_argument('--linked', type=Path, required=True)
     parser.add_argument('--team', required=True)
     parser.add_argument('--report', type=Path)
     parser.add_argument('release', type=Path)
     parser.add_argument('rebuilt', type=Path)
     options = parser.parse_args()
     try:
-        problems, checked, build = compare(options.release, options.rebuilt, options.source, options.team)
+        problems, checked, build = compare(options.release, options.rebuilt, options.source, options.linked,
+                                           options.team)
     except Differs as problem:
         problems, checked, build = [str(problem)], [], None
     except (Unreadable, OSError, ValueError, KeyError, struct.error) as problem:
