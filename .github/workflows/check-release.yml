@@ -1,0 +1,85 @@
+# Rebuilds each published release from this public source on GitHub's machines, compares it with the files people
+# download, and publishes a signed statement (an attestation) when they match. No signing key or certificate is used
+# or stored here: releases are signed on the developer's Mac, and this only checks them.
+name: Check release against source
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release to check, for example 0.6.7
+        required: true
+        type: string
+  # Changes to the check itself are tried on the latest release, without publishing a statement.
+  pull_request:
+    paths:
+      - .github/workflows/check-release.yml
+      - scripts/check-release.sh
+      - scripts/compare-release-app.py
+
+permissions: {}
+
+jobs:
+  check:
+    if: github.repository == 'birdseeed/patched'
+    runs-on: xcode-27
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Choose the release
+        id: version
+        env:
+          EVENT: ${{ github.event_name }}
+          TAG: ${{ github.event.release.tag_name }}
+          INPUT: ${{ inputs.version }}
+        run: |
+          case "$EVENT" in
+            release) version=${TAG#v};;
+            workflow_dispatch) version=${INPUT#v};;
+            *) latest=$(curl -fsSLI --retry 3 -o /dev/null -w '%{url_effective}' https://github.com/birdseeed/patched/releases/latest)
+               version=${latest##*/v};;
+          esac
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Not a version: $version" >&2; exit 2; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Rebuild and compare
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: /bin/bash scripts/check-release.sh --report "$RUNNER_TEMP/report" "$VERSION" | tee "$RUNNER_TEMP/check.log"
+        shell: bash
+      - name: Summary
+        if: always()
+        run: |
+          [[ -f "$RUNNER_TEMP/check.log" ]] || exit 0
+          { echo '```'; cat "$RUNNER_TEMP/check.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report
+          path: ${{ runner.temp }}/report
+          if-no-files-found: error
+
+  # A separate job, so the one that builds and runs code never holds permission to publish a statement.
+  attest:
+    if: github.event_name != 'pull_request'
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report
+          path: report
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-checksums: report/checksums.txt
+          predicate-type: https://patched.im/attestations/matches-source/v1
+          predicate-path: report/report.json
