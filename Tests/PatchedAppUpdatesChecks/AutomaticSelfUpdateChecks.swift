@@ -765,6 +765,26 @@ private final class AutoSelfInstaller: SelfInstalling, @unchecked Sendable {
         try expect(!selfSettings(enabled: false, selfUpdates: false, store: noStore).0.showsSelfUpdateNote, "Not now came back")
     }
 
+    check("self automatic: only a copy the user can't replace, with managed settings, is left to the organisation") {
+        func answer(_ owner: uid_t?, managed: Bool) -> Bool {
+            OrganisationInstall.updatesPatched(bundleOwner: owner, user: 501, managesSettings: managed)
+        }
+        try expect(answer(0, managed: true) && answer(502, managed: true), "an organisation's copy was not recognised")
+        try expect(!answer(0, managed: false), "a root-owned copy with no managed settings lost its update offer")
+        try expect(!answer(501, managed: true), "a copy the user owns stopped updating itself")
+        try expect(!answer(nil, managed: true), "an unreadable owner counted as an organisation")
+        try expect(!OrganisationInstall.current, "real state was read under the tripwire")
+        // The box is then off and locked, whatever is stored or managed, and the one-time offer never shows.
+        for managed in [[:], [AutomaticUpdateSettings.selfUpdatesKey: true]] as [[String: Any]] {
+            let store = MemoryAutomaticUpdateStore()
+            store.enabled = true; store.selfUpdatesEnabled = true; store.selfUpdateNotePending = true
+            let s = AutomaticUpdateSettings(store: store, managed: ManagedPreferences(reader: SelfManaged(forced: managed)), organisationInstall: true)
+            try expect(s.isEnabled && !s.selfUpdatesEnabled && !s.canChangeSelfUpdates && !s.showsSelfUpdateNote, "box still in effect (\(managed))")
+            s.setSelfUpdatesEnabled(true)
+            try expect(!s.selfUpdatesEnabled, "the locked box changed (\(managed))")
+        }
+    }
+
     check("self offer: never shown when managed, when automatic updates are managed off, or when already on") {
         let cases: [(String, Bool, Bool, [String: Any])] = [
             ("box managed off", true, false, [AutomaticUpdateSettings.selfUpdatesKey: false]),

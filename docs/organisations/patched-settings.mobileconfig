@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>PayloadIdentifier</key>
+	<string>im.patched.profile.settings</string>
+	<key>PayloadUUID</key>
+	<string>4252545D-936C-5D1B-9EBF-935656B36C8D</string>
+	<key>PayloadDisplayName</key>
+	<string>Patched: settings</string>
+	<key>PayloadDescription</key>
+	<string>Sets how Patched updates apps, and locks those settings.</string>
+	<key>PayloadOrganization</key>
+	<string>Your organisation</string>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.ManagedClient.preferences</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>im.patched.profile.settings.preferences</string>
+			<key>PayloadUUID</key>
+			<string>A3A7FA5B-C87A-5C3B-9373-4AB6D73F5579</string>
+			<key>PayloadDisplayName</key>
+			<string>Patched settings</string>
+			<key>PayloadContent</key>
+			<dict>
+				<key>im.patched.app</key>
+				<dict>
+					<key>Forced</key>
+					<array>
+						<dict>
+							<key>mcx_preference_settings</key>
+							<dict>
+								<key>AutomaticUpdatesEnabled</key>
+								<true/>
+								<key>AutomaticUpdatesTime</key>
+								<string>12:30</string>
+								<key>AutomaticSelfUpdatesEnabled</key>
+								<true/>
+								<key>AppUpdateWaitDays</key>
+								<integer>3</integer>
+								<key>OpenAppDeferrals</key>
+								<integer>3</integer>
+								<key>OpenAppCountdownMinutes</key>
+								<integer>10</integer>
+								<key>AdminHelperEnabled</key>
+								<true/>
+								<key>HomebrewRecords</key>
+								<true/>
+								<key>HomebrewPackages</key>
+								<false/>
+								<key>setupCompleted</key>
+								<true/>
+							</dict>
+						</dict>
+					</array>
+				</dict>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

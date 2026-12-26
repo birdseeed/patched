@@ -68,10 +68,23 @@ public enum ProcessRunner {
         guard allowedTools.contains(tool) else {
             return Output(status: -1, timedOut: false, stdout: "", stderr: "tool not allowed: \(tool)")
         }
+        return launch(tool, arguments, environment: ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"],
+                      timeout: timeout, pollInterval: pollInterval, watchdog: watchdog)
+    }
+
+    /// Runs the `brew` of an installation that has been checked (see `HomebrewInstallation.find`), under the same
+    /// rules but with the environment Homebrew needs. It is the only program outside `allowedTools`.
+    static func run(homebrew: HomebrewInstallation, _ arguments: [String], environment: [String: String],
+                    timeout: TimeInterval, watchdog: (@Sendable () -> String?)? = nil) -> Output {
+        launch(homebrew.brew, arguments, environment: environment, timeout: timeout, pollInterval: 0.25, watchdog: watchdog)
+    }
+
+    private static func launch(_ tool: String, _ arguments: [String], environment: [String: String], timeout: TimeInterval,
+                               pollInterval: TimeInterval, watchdog: (@Sendable () -> String?)?) -> Output {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tool)
         process.arguments = arguments
-        process.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "C", "LC_ALL": "C"]
+        process.environment = environment
         process.standardInput = FileHandle(forReadingAtPath: "/dev/null")
         let outPipe = Pipe(), errPipe = Pipe()
         process.standardOutput = outPipe

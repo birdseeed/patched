@@ -19,6 +19,12 @@ if [[ -n "${NOTARY_PROFILE:-}" && -z "${SIGNING_IDENTITY:-}" ]]; then
     printf 'NOTARY_PROFILE requires a nonempty SIGNING_IDENTITY for notarisation.\n' >&2
     exit 1
 fi
+# The .pkg for organisations needs its own certificate, Developer ID Installer. Without INSTALLER_IDENTITY a release has
+# no .pkg; everything else is the same.
+if [[ -n "${INSTALLER_IDENTITY:-}" && -z "${NOTARY_PROFILE:-}" ]]; then
+    printf 'INSTALLER_IDENTITY requires SIGNING_IDENTITY and NOTARY_PROFILE: a signed .pkg must hold the notarised app.\n' >&2
+    exit 1
+fi
 # The release Team ID the app pins its own updates to (PatchedReleaseTeamID). A Developer ID release must
 # name its certificate's team, checked against the actual signature after building; an ad-hoc one must not
 # pin anything. Checked before building, so nothing is produced on a refusal.
@@ -58,6 +64,19 @@ elif ! /usr/bin/security find-generic-password -s "$key_service" -a ed25519 \
 fi
 packaging_version
 packaging_output_dir "$output_dir"
+# Anyone rebuilding a release to check it needs the same Xcode, so the public source records which one was used. The
+# build writes Xcode's path into each program, so that has to be the usual one too.
+if [[ -n "${SIGNING_IDENTITY:-}" ]]; then
+    xcode_used=$(/usr/bin/xcodebuild -version | /usr/bin/awk '/^Xcode /{version=$2} /^Build version /{build=$3} END{print version, build}')
+    if [[ "$(/usr/bin/xcode-select -p)" != /Applications/Xcode.app/Contents/Developer ]]; then
+        printf 'Releases are built with the Xcode at /Applications/Xcode.app, not %s.\n' "$(/usr/bin/xcode-select -p)" >&2
+        exit 1
+    fi
+    if [[ "$xcode_used" != "$(cat "$PACKAGING_ROOT/packaging/xcode-version.txt")" ]]; then
+        printf 'This Mac has Xcode %s; packaging/xcode-version.txt says otherwise. Update and commit that file, then run this again.\n' "$xcode_used" >&2
+        exit 1
+    fi
+fi
 build_options=(--configuration "$configuration" --output-dir "$PACKAGING_OUTPUT")
 if "$universal"; then build_options+=(--universal); fi
 RELEASE_TEAM_ID="$release_team_id" /bin/bash "$PACKAGING_ROOT/scripts/build-app.sh" "${build_options[@]}"
@@ -82,6 +101,7 @@ if [[ -n "${NOTARY_PROFILE:-}" ]]; then
 fi
 archive="Patched-$PACKAGING_VERSION.zip"
 dmg="Patched-$PACKAGING_VERSION.dmg"
+pkg="Patched-$PACKAGING_VERSION.pkg"
 stage=$(mktemp -d "$PACKAGING_ROOT/.build/packaging-release.XXXXXX")
 dmg_mount=""
 # A disk image is attached only while it is checked. The stage is removed only once nothing is mounted inside
@@ -165,6 +185,42 @@ if [[ "$dmg_version" != "$PACKAGING_VERSION" ]]; then
     exit 1
 fi
 /usr/bin/hdiutil detach -quiet "$dmg_mount" || /usr/bin/hdiutil detach -quiet -force "$dmg_mount"
+# The .pkg installs the same final app into /Applications, owned by root, for organisations that deploy packages. It
+# runs no scripts, and never follows a copy of Patched someone moved elsewhere (BundleIsRelocatable off).
+if [[ -n "${INSTALLER_IDENTITY:-}" ]] || "$unsigned"; then
+    pkg_root="$stage/pkg-root"
+    mkdir "$pkg_root" "$stage/pkg-parts"
+    /usr/bin/ditto "$app" "$pkg_root/Patched.app"
+    /usr/bin/pkgbuild --analyze --root "$pkg_root" "$stage/pkg-components.plist"
+    /usr/bin/plutil -replace 0.BundleIsRelocatable -bool false "$stage/pkg-components.plist"
+    /usr/bin/pkgbuild --root "$pkg_root" --component-plist "$stage/pkg-components.plist" \
+        --identifier im.patched.app.pkg --version "$PACKAGING_VERSION" \
+        --install-location /Applications --ownership recommended "$stage/pkg-parts/Patched-app.pkg"
+    minimum_macos=$(/usr/bin/plutil -extract LSMinimumSystemVersion raw -o - "$app/Contents/Info.plist")
+    /usr/bin/plutil -create xml1 "$stage/pkg-requirements.plist"
+    /usr/bin/plutil -insert os -json "[\"$minimum_macos\"]" "$stage/pkg-requirements.plist"
+    # Without this, Installer would put an Apple silicon build on an Intel Mac, where it can't open.
+    if ! "$universal"; then /usr/bin/plutil -insert arch -json "[\"$(/usr/bin/uname -m)\"]" "$stage/pkg-requirements.plist"; fi
+    /usr/bin/productbuild --synthesize --product "$stage/pkg-requirements.plist" \
+        --package "$stage/pkg-parts/Patched-app.pkg" "$stage/pkg-distribution.xml"
+    # Installer and MDM consoles show this title; productbuild leaves it out.
+    /usr/bin/sed -i '' -E 's|<installer-gui-script[^>]*>|&<title>Patched</title>|' "$stage/pkg-distribution.xml"
+    pkg_signing=()
+    if [[ -n "${INSTALLER_IDENTITY:-}" ]]; then pkg_signing=(--sign "$INSTALLER_IDENTITY" --timestamp); fi
+    /usr/bin/productbuild --distribution "$stage/pkg-distribution.xml" --package-path "$stage/pkg-parts" \
+        ${pkg_signing[@]+"${pkg_signing[@]}"} "$stage/$pkg"
+    if [[ -n "${INSTALLER_IDENTITY:-}" ]]; then
+        pkg_signature=$(/usr/sbin/pkgutil --check-signature "$stage/$pkg") || {
+            printf 'The .pkg signature does not verify; refusing to publish release artifacts.\n' >&2; exit 1; }
+        /usr/bin/grep -q "1\. Developer ID Installer: .*($release_team_id)" <<< "$pkg_signature" || {
+            printf 'The .pkg is not signed with a Developer ID Installer certificate of team %s; refusing.\n' "$release_team_id" >&2; exit 1; }
+        notarise "$stage/$pkg" "$stage/pkg-notary-result.json"
+        /usr/bin/xcrun stapler staple "$stage/$pkg"
+        /usr/bin/xcrun stapler validate "$stage/$pkg"
+    fi
+else
+    printf 'No .pkg for organisations was made (INSTALLER_IDENTITY was not supplied).\n'
+fi
 if ! "$unsigned"; then
     # Sign the final zip bytes. The key goes from the Keychain straight into the signer's stdin: it is never
     # in a variable, an argument, a file or the log.
@@ -184,13 +240,20 @@ if ! "$unsigned"; then
 fi
 # Nothing from an earlier build of this version (a .sig, a disk image or its checksum) may ever sit beside the
 # new files, even if a later step fails. Every failure above happens in the stage, before this point.
-rm -f "$PACKAGING_OUTPUT/$archive.sig" "$PACKAGING_OUTPUT/$dmg" "$PACKAGING_OUTPUT/$dmg.sha256"
+rm -f "$PACKAGING_OUTPUT/$archive.sig" "$PACKAGING_OUTPUT/$dmg" "$PACKAGING_OUTPUT/$dmg.sha256" \
+    "$PACKAGING_OUTPUT/$pkg" "$PACKAGING_OUTPUT/$pkg.sha256"
 /bin/mv -fh "$stage/$archive" "$PACKAGING_OUTPUT/$archive"
 (cd "$PACKAGING_OUTPUT" && /usr/bin/shasum -a 256 "$archive" > "$stage/$archive.sha256")
 /bin/mv -fh "$stage/$archive.sha256" "$PACKAGING_OUTPUT/$archive.sha256"
 /bin/mv -fh "$stage/$dmg" "$PACKAGING_OUTPUT/$dmg"
 (cd "$PACKAGING_OUTPUT" && /usr/bin/shasum -a 256 "$dmg" > "$stage/$dmg.sha256")
 /bin/mv -fh "$stage/$dmg.sha256" "$PACKAGING_OUTPUT/$dmg.sha256"
+if [[ -f "$stage/$pkg" ]]; then
+    /bin/mv -fh "$stage/$pkg" "$PACKAGING_OUTPUT/$pkg"
+    (cd "$PACKAGING_OUTPUT" && /usr/bin/shasum -a 256 "$pkg" > "$stage/$pkg.sha256")
+    /bin/mv -fh "$stage/$pkg.sha256" "$PACKAGING_OUTPUT/$pkg.sha256"
+    printf 'Package for organisations: %s/%s and .sha256\n' "$PACKAGING_OUTPUT" "$pkg"
+fi
 if "$unsigned"; then
     rm -f "$PACKAGING_OUTPUT/$archive.sig"
     printf 'Release artifacts: %s/%s and .sha256, %s and .sha256 (unsigned, for testing only)\n' "$PACKAGING_OUTPUT" "$archive" "$dmg"

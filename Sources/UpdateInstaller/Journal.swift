@@ -7,7 +7,7 @@ import UpdateSources
 public struct StoredOffer: Codable, Sendable, Equatable {
     public let displayVersion: String
     public let buildVersion: String?
-    /// `sparkle`, `electron` or `homebrew`, with the feed URL or cask token: the version rules depend on it.
+    /// `sparkle`, `electron`, `homebrew` or `github`, with the feed URL, cask token or repository: the version rules depend on it.
     public let sourceKind: String
     public let sourceLocator: String
     public let downloadURL: String
@@ -26,6 +26,7 @@ public struct StoredOffer: Codable, Sendable, Equatable {
         case "sparkle": guard let feed = URL(string: sourceLocator) else { return nil }; source = .sparkle(feed: feed)
         case "electron": guard let feed = URL(string: sourceLocator) else { return nil }; source = .electron(feed: feed)
         case "homebrew": source = .homebrewCask(token: sourceLocator)
+        case "github": guard let repository = GitHubRepository(sourceLocator) else { return nil }; source = .githubRelease(repository: repository)
         default: return nil
         }
         return UpdateOffer(displayVersion: displayVersion, buildVersion: buildVersion, downloadURL: url, format: .pkg, source: source)
@@ -79,6 +80,9 @@ public struct TransactionJournal: Codable, Sendable, Equatable {
     public var privileged: Bool?
     /// Admin path for a `.pkg`: Apple's Installer, not Patched, changes the app.
     public var viaInstaller: Bool?
+    /// Admin path: the old app is a Mac App Store copy being replaced by its developer's own version
+    /// (AppStoreSwap.swift), so it is verified as an App Store app, and the two may have the same version.
+    public var fromAppStore: Bool?
     /// For a `.pkg`: the offer, written before Installer opens (the bundle ID and Team ID are above).
     public var offer: StoredOffer?
     /// Owner (uid) of the installed bundle after a privileged replacement, as recorded for the report.

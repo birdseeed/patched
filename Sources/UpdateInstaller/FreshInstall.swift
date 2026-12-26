@@ -223,6 +223,7 @@ extension UpdateInstaller {
         default:
             throw InstallRefusal.unsupportedFormat(offer.format.rawValue)
         }
+        Unpacker.removeFinderData(in: journal.stagedBundlePath)
         return try verifyFresh(journal.stagedBundlePath, entry: entry, offer: offer, bundleID: journal.bundleID)
     }
 

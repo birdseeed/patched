@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>PayloadIdentifier</key>
+	<string>im.patched.profile.self-service</string>
+	<key>PayloadUUID</key>
+	<string>B49A1411-36BE-5920-A85C-DB4607323499</string>
+	<key>PayloadDisplayName</key>
+	<string>Patched: Self Service</string>
+	<key>PayloadDescription</key>
+	<string>The apps people can install for themselves from Patched. Replace the example with your own list.</string>
+	<key>PayloadOrganization</key>
+	<string>Your organisation</string>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.ManagedClient.preferences</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>im.patched.profile.self-service.preferences</string>
+			<key>PayloadUUID</key>
+			<string>A87DF2F5-5979-5C21-8265-376C4DC2EE05</string>
+			<key>PayloadDisplayName</key>
+			<string>Patched Self Service</string>
+			<key>PayloadContent</key>
+			<dict>
+				<key>im.patched.app</key>
+				<dict>
+					<key>Forced</key>
+					<array>
+						<dict>
+							<key>mcx_preference_settings</key>
+							<dict>
+								<key>SelfServiceCatalogue</key>
+								<array>
+									<dict>
+										<key>Name</key>
+										<string>Firefox</string>
+										<key>TeamID</key>
+										<string>43AQ936H96</string>
+										<key>BundleID</key>
+										<string>org.mozilla.firefox</string>
+										<key>HomebrewCask</key>
+										<string>firefox</string>
+										<key>Description</key>
+										<string>Web browser from Mozilla.</string>
+										<key>Category</key>
+										<string>Browsers</string>
+									</dict>
+								</array>
+							</dict>
+						</dict>
+					</array>
+				</dict>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

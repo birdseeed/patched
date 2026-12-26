@@ -65,6 +65,26 @@ final class Exported: NSObject, PatchedHelperProtocol, @unchecked Sendable {
             catch { reply(HelperPolicy.reply(error)) }
         }
     }
+
+    func replaceAppStoreApplication(at target: String, withStagedBundleAt staged: String, reply: @escaping @Sendable (String?) -> Void) {
+        let caller = caller
+        idle.begin()
+        work.async {
+            defer { idle.end() }
+            do { try service.replaceAppStoreApplication(at: target, withStagedBundleAt: staged, caller: caller); reply(nil) }
+            catch { reply(HelperPolicy.reply(error)) }
+        }
+    }
+
+    func restoreAppStoreApplication(at target: String, toBundleAt staged: String, reply: @escaping @Sendable (String?) -> Void) {
+        let caller = caller
+        idle.begin()
+        work.async {
+            defer { idle.end() }
+            do { try service.restoreAppStoreApplication(at: target, toBundleAt: staged, caller: caller); reply(nil) }
+            catch { reply(HelperPolicy.reply(error)) }
+        }
+    }
 }
 
 final class Delegate: NSObject, NSXPCListenerDelegate {

@@ -78,7 +78,11 @@ A **major upgrade** (a new major version, which may need a new or paid licence) 
 
 Mac App Store apps are reported but never installed by Patched: it asks Apple's public App Store lookup for the latest version (only the bundle IDs of your App Store apps are sent, and only to Apple; hide an app on the Applications screen, or ignore it in the catalogue, to stop that) and tells you to update it in the App Store.
 
+Some apps are offered both in the App Store and by their developer. For the ones Patched has checked, the app's … menu has **Move to Developer's Version…**. It replaces the App Store copy with the developer's own, and Patched keeps it up to date from then on. Patched asks first and says whether your settings stay or you will need to sign in again. It is always your choice, one app at a time, and it needs the admin helper, because App Store apps belong to the system. To return, choose **Go Back to the App Store…** in the same menu. Apps you paid for in the App Store, and apps with App Store purchases the developer's version would not honour, are not offered. See `THREAT-MODEL.md`, "Moving an app from the App Store".
+
 Patched keeps a small curated catalogue of per-app knowledge: update feeds for apps that don't publish their own (ChatGPT and Ghostty), the Homebrew cask to use where matching can't confirm one, helpers that are updated with another app (such as Acrobat Distiller), and developer installer packages for apps owned by the system (Google Chrome). A copy is built into the app. At most once a day Patched also makes one anonymous request for the current version, [`catalogue/catalogue.json`](catalogue/catalogue.json) in this repository (from `raw.githubusercontent.com`, with its `.sig`), so it can learn about more apps without a new release. It uses a downloaded copy only if its Ed25519 signature verifies with the release key built into Patched, it has not expired, and its serial is not lower than one already accepted; otherwise it keeps the last good copy, or the built-in one. The catalogue only says where to look: every update still has to pass the usual Team ID, notarisation and Sparkle signature checks. An entry in your own `catalogue.json` for the same app always overrides it.
+
+Some apps, including several Mac admin tools, publish updates only as GitHub releases. Patched keeps a second signed list of those, [`catalogue/github-apps.json`](catalogue/github-apps.json), fetched and verified under the same rules, and starts with Jamf Compliance Editor and Jamf Printer Manager. For each listed app that you have installed, a check makes one anonymous request to GitHub for that repository's latest release (`api.github.com/repos/<owner>/<name>/releases/latest`). Drafts and prereleases are ignored. If the release has more than one file that could be the app for your Mac, Patched says so rather than guess. The download must match the size GitHub gives, and its SHA-256 digest when GitHub gives one, then pass the usual Team ID, notarisation and version checks. GitHub allows 60 anonymous requests an hour from one public IP address, which an office shares: when that runs out, Patched uses the last release record it read, up to a week old, and asks again later. To add a repository yourself, put it in your own `catalogue.json` (in `~/Library/Application Support/Patched/Updater`): `{"version": 1, "apps": [{"bundleID": "com.example.app", "source": {"github": "owner/name"}}]}`.
 
 If Patched finds no update source for an app, or only an unconfirmed one, its … menu on the Applications screen has **Report Missing App…**. A click checks that app again, copies a short report to the clipboard and opens a pre-filled issue on this repository in your browser. The report holds the app's name, file name, bundle ID and version, the Patched and macOS versions, and the `patched check --explain` reasoning for the app (the feeds it looked at and the App Store storefront it used). It never includes the app's full path or your account name. Patched sends nothing itself: you read the issue and choose whether to submit it, or paste the report into an email to hello@patched.im instead.
 
@@ -211,7 +215,9 @@ preference domain (managed preferences). A minimal payload, with a placeholder U
       </dict>
     </dict>
 
-Writing to `/Library/Managed Preferences` by hand is for testing only.
+Ready-made profiles, a Jamf Pro settings form and a guide for Jamf Pro and Intune are in
+[docs/organisations](docs/organisations/README.md). Writing to `/Library/Managed Preferences` by
+hand is for testing only.
 
 | Key | Type | Meaning |
 | --- | --- | --- |
@@ -220,6 +226,8 @@ Writing to `/Library/Managed Preferences` by hand is for testing only.
 | `AutomaticSelfUpdatesEnabled` | Boolean | `true` updates Patched itself in the daily run, whether or not automatic app updates are on; `false` never does. |
 | `OpenAppDeferrals` | Integer, 0 to 10 | Enforced updates: how many times an open app's update may be put off before the final countdown. 0 or absent: off, open apps are skipped. Only works while automatic updates are on. |
 | `OpenAppCountdownMinutes` | Integer, 1 to 60 | Length of the final countdown. Default 10. |
+| `HomebrewRecords` | Boolean | `false` stops Patched running Homebrew after it updates an app that Homebrew installed. Default `true`. |
+| `HomebrewPackages` | Boolean | `true` lists updates for Homebrew's command-line packages. Default `false`. |
 | `AppUpdateWaitDays` | Integer, 0 to 30 | Days Update All and automatic updates wait after a new version of an app is first seen. 0: no wait. Default 1. Critical and listed security releases, and Update Now, never wait. |
 
 A managed value locks that control in Settings with "Set by your organisation". A value of the
@@ -232,8 +240,26 @@ and `02:00:00` are all refused) is ignored: the user's own time, or 02:00, appli
 says a managed value was ignored. An invalid `OpenAppDeferrals` or `OpenAppCountdownMinutes` (a string, any number that isn't a whole number,
 a boolean or a number out of range) fails safe the other way, by quitting nothing: enforced updates are off and
 locked, and Settings says the value was ignored. An invalid `AppUpdateWaitDays` keeps the default 1-day wait, locked,
-and Settings says so. Only values that are forced count, so a plain user default never locks anything.
+and Settings says so. An invalid `HomebrewRecords` or `HomebrewPackages` is off and locked. Only values that are forced count, so a plain user default never locks anything.
 See `THREAT-MODEL.md`, "Automatic updates".
+
+## Apps installed with Homebrew
+
+Patched recognises apps you installed with Homebrew and says so in Applications. After it updates one, it tells
+Homebrew, so `brew upgrade` doesn't offer the same version again. For an app that updates itself, Homebrew only
+rewrites its record (this needs Homebrew 7.0.18 or later). For any other app Homebrew puts its own copy of the same
+version in place while the app is closed, and Patched checks that copy exactly as it checked its own. If anything about
+it is different, Patched's copy goes back. Where Homebrew would need an administrator, or would run an installer or a
+script, Patched leaves the record alone and the result says that Homebrew still lists the old version. Turn all of this
+off with **Settings > Updates > Keep Homebrew's records up to date**.
+
+**Show updates for command-line packages**, in the same place, is off by default. It adds a Homebrew list to the
+sidebar with the packages that `brew outdated` reports. Homebrew supplies these updates and Patched can't check them for
+a developer's signature, so they are never part of Update All on the Updates screen, automatic updates or notifications.
+Each one updates when you click it.
+
+Patched only runs a Homebrew that belongs to your account, at `/opt/homebrew` or `/usr/local`, and never gives it a
+password.
 
 ## Apps owned by the system
 
@@ -399,6 +425,9 @@ brew install --cask birdseeed/patched/patched
 ```
 
 Homebrew only loads casks from taps you have chosen to trust, so the first command is needed once.
+
+To put Patched on Macs you manage with an MDM, see
+[Patched for organisations](docs/organisations/README.md).
 
 The ZIP is still there for manual installs, and it is what Patched uses to update
 itself: download it, check its SHA-256 (`shasum -a 256 Patched-<version>.zip`), extract

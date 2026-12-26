@@ -72,6 +72,9 @@ public final class HelperService: @unchecked Sendable {
     let packages: any PackageVerifying
     let distributions: any PackageDistributionReading
     let run: SystemPackageVerifier.Runner
+    /// The apps that may move from the App Store to their developer's own version (AppStoreSwap.swift).
+    let appStoreSwaps: [AppStoreSwap]
+    let appStoreMoves = AppStoreMoveMemory()
     private let lock = NSLock()
     private var busy = false
     /// What the helper took out of each app folder recently: the caller may ask for exactly that back (its restore
@@ -80,11 +83,13 @@ public final class HelperService: @unchecked Sendable {
 
     public init(verifier: any CodeVerifying = SystemCodeVerifier(), packages: any PackageVerifying = SystemPackageVerifier(),
                 distributions: any PackageDistributionReading = SystemPackageDistributionReader(),
-                run: @escaping SystemPackageVerifier.Runner = { ProcessRunner.run($0, $1, timeout: $2) }) {
+                run: @escaping SystemPackageVerifier.Runner = { ProcessRunner.run($0, $1, timeout: $2) },
+                appStoreSwaps: [AppStoreSwap] = AppStoreSwaps.all) {
         self.verifier = verifier; self.packages = packages; self.distributions = distributions; self.run = run
+        self.appStoreSwaps = appStoreSwaps
     }
 
-    private func exclusive<T>(_ body: () throws -> T) throws -> T {
+    func exclusive<T>(_ body: () throws -> T) throws -> T {
         try lock.withLock {
             guard !busy else { throw InstallRefusal.busy("the admin helper is already working on another update") }
             busy = true
@@ -106,14 +111,8 @@ public final class HelperService: @unchecked Sendable {
             let installed = try HelperInstalledApp.read(target, verifier: verifier)
             let work = try HelperLocations.freshWorkFolder()
             defer { HelperLocations.remove(work) }
-            let copy = work + "/" + (target as NSString).lastPathComponent
-            // ditto keeps the bundle's symlinks, extended attributes and signature; fixed arguments, no shell.
-            let copied = run("/usr/bin/ditto", ["--noqtn", staged, copy], 15 * 60)
-            guard copied.succeeded else { throw InstallRefusal.io("ditto: \(copied.summary)") }
-            try Self.takeOwnership(of: copy, owner: installed.owner, group: installed.group)
-            guard FileSafety.directoryIdentity(copy)?.device == installed.identity.device else {
-                throw InstallRefusal.unsafePath("the helper's folder is not on the same volume as \(target)")
-            }
+            let copy = try ownCopy(of: staged, for: target, in: work, owner: installed.owner, group: installed.group,
+                                   device: installed.identity.device)
 
             // The helper's own checks, on its own copy.
             try FileSafety.requireContainedSymlinks(copy)
@@ -131,31 +130,48 @@ public final class HelperService: @unchecked Sendable {
             }
             let oldHash = Self.cdhash(target)
 
-            // Last look, then one atomic swap. Both folders are held open and the swap is made relative to them, so a
-            // folder in the path that is moved or replaced by a link (a subfolder of /Applications that someone else
-            // can write, or /Applications itself for an admin) cannot redirect it. The old app is then at `copy`.
-            let parent = try Self.openApplicationsFolder(containing: target)
-            defer { close(parent) }
-            let workFolder = open(work, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-            guard workFolder >= 0 else { throw InstallRefusal.io("cannot open \(work)") }
-            defer { close(workFolder) }
-            let name = (target as NSString).lastPathComponent
-            var now = stat()
-            guard fstatat(parent, name, &now, AT_SYMLINK_NOFOLLOW) == 0, FileSafety.isDirectory(now),
-                  FileSafety.Identity(device: UInt64(now.st_dev), inode: UInt64(now.st_ino)) == installed.identity else {
-                throw InstallRefusal.io("\(target) changed while the update was being checked")
-            }
-            guard renameatx_np(workFolder, name, parent, name, UInt32(RENAME_SWAP)) == 0 else {
-                throw InstallRefusal.swapFailed("renameatx_np: \(String(cString: strerror(errno)))")
-            }
-            do {
+            try swapIntoPlace(target, from: work, replacing: installed.identity) {
                 try verifier.verifySignature(ofBundleAt: target, teamID: installed.team)
-            } catch {
-                // Put the old app straight back.
-                _ = renameatx_np(workFolder, name, parent, name, UInt32(RENAME_SWAP))
-                throw error
             }
             if let oldHash { lock.withLock { replaced[target] = (oldHash, Date()) } }
+        }
+    }
+
+    /// The helper's own copy of `staged`, in a folder only root can write, with the installed app's owner and group.
+    func ownCopy(of staged: String, for target: String, in work: String, owner: uid_t, group: gid_t, device: UInt64) throws -> String {
+        let copy = work + "/" + (target as NSString).lastPathComponent
+        // ditto keeps the bundle's symlinks, extended attributes and signature; fixed arguments, no shell.
+        let copied = run("/usr/bin/ditto", ["--noqtn", staged, copy], 15 * 60)
+        guard copied.succeeded else { throw InstallRefusal.io("ditto: \(copied.summary)") }
+        try Self.takeOwnership(of: copy, owner: owner, group: group)
+        guard FileSafety.directoryIdentity(copy)?.device == device else {
+            throw InstallRefusal.unsafePath("the helper's folder is not on the same volume as \(target)")
+        }
+        return copy
+    }
+
+    /// Last look, then one atomic swap. Both folders are held open and the swap is made relative to them, so a
+    /// folder in the path that is moved or replaced by a link (a subfolder of /Applications that someone else
+    /// can write, or /Applications itself for an admin) cannot redirect it. The old app is then in `work`. When
+    /// `check` refuses what is now at the target, the old app is put straight back.
+    func swapIntoPlace(_ target: String, from work: String, replacing identity: FileSafety.Identity, check: () throws -> Void) throws {
+        let parent = try Self.openApplicationsFolder(containing: target)
+        defer { close(parent) }
+        let workFolder = open(work, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard workFolder >= 0 else { throw InstallRefusal.io("cannot open \(work)") }
+        defer { close(workFolder) }
+        let name = (target as NSString).lastPathComponent
+        var now = stat()
+        guard fstatat(parent, name, &now, AT_SYMLINK_NOFOLLOW) == 0, FileSafety.isDirectory(now),
+              FileSafety.Identity(device: UInt64(now.st_dev), inode: UInt64(now.st_ino)) == identity else {
+            throw InstallRefusal.io("\(target) changed while the update was being checked")
+        }
+        guard renameatx_np(workFolder, name, parent, name, UInt32(RENAME_SWAP)) == 0 else {
+            throw InstallRefusal.swapFailed("renameatx_np: \(String(cString: strerror(errno)))")
+        }
+        do { try check() } catch {
+            _ = renameatx_np(workFolder, name, parent, name, UInt32(RENAME_SWAP))
+            throw error
         }
     }
 

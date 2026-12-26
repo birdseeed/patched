@@ -111,6 +111,19 @@ import PatchedShell
         }
         try expect(!code(try source("Package.swift")).contains("resources:"), "Package.swift declares SwiftPM resources")
     }
+    check("the Chinese translation stays off until the user turns it on, and is offered only beside Chinese") {
+        try expect(InterfaceLanguage.languages(optedIn: false, macLanguages: ["en-GB"]) == nil, "Set a language on an English Mac")
+        try expect(InterfaceLanguage.languages(optedIn: false, macLanguages: ["zh-Hans-CN", "en-GB"]) == ["en"], "Unchecked Chinese shown unasked")
+        try expect(InterfaceLanguage.languages(optedIn: true, macLanguages: ["en-GB"]) == ["zh-Hans"], "Turning Chinese on did nothing")
+        try expect(!InterfaceLanguage.isOffered(optedIn: false, macLanguages: ["en-GB", "fr-FR"]), "Offered with no Chinese on the Mac")
+        try expect(InterfaceLanguage.isOffered(optedIn: false, macLanguages: ["en-GB", "zh-Hant-TW"]), "Not offered beside Chinese")
+        try expect(InterfaceLanguage.isOffered(optedIn: true, macLanguages: ["en-GB"]), "No way to turn Chinese off")
+        let entry = code(try source("Sources/PatchedApp/PatchedApp.swift"))
+        guard let apply = entry.range(of: "InterfaceLanguage.apply()"), let lock = entry.range(of: "enforceSingleInstance(previous:") else {
+            throw CheckFailure(description: "main does not set the interface language")
+        }
+        try expect(apply.lowerBound < lock.lowerBound, "The language is set after text may have been looked up")
+    }
     check("row status and result text in AppUpdatesController is built with String(localized:), not bare literals") {
         let text = code(try source("Sources/PatchedClient/AppUpdatesController.swift"))
         let literalResult = try NSRegularExpression(pattern: #"\btext:\s*""#)

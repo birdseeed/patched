@@ -5,7 +5,7 @@ import Foundation
 /// line by line with another updater's list. Sorted by name. Cells are quoted as the history export quotes them.
 public enum AppsListCSV {
     public static let header = ["App", "Bundle ID", "Installed version", "Latest version", "Update available", "Status",
-                                "Source", "Source detail", "Hidden", "Background helper", "Path"]
+                                "Source", "Source detail", "Hidden", "Background helper", "Path", "Homebrew cask"]
 
     public static func text(_ rows: [AppUpdateRow]) -> String {
         let yes = String(localized: "Yes"), no = String(localized: "No")
@@ -15,7 +15,7 @@ public enum AppsListCSV {
         for row in sorted {
             let cells = [row.name, row.bundleID ?? "", row.installedVersion, row.hasUpdateToShow ? (row.latestVersion ?? "") : "",
                          row.hasUpdateToShow ? yes : no, row.statusText, row.sourceBadge ?? "", row.outcome?.source?.locator ?? "",
-                         row.isIgnored ? yes : no, row.isBackgroundOnly ? yes : no, row.path]
+                         row.isIgnored ? yes : no, row.isBackgroundOnly ? yes : no, row.path, row.homebrewToken ?? ""]
             lines.append(cells.map(HistoryCSV.cell).joined(separator: ","))
         }
         return lines.joined(separator: "\r\n") + "\r\n"

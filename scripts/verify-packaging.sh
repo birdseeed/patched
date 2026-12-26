@@ -43,7 +43,7 @@ test_service=im.patched.release-signing.packaging-check
 test_keychain="$stage/release-signing-test.keychain-db"
 /usr/bin/security create-keychain -p "packaging-check-$RANDOM$RANDOM" "$test_keychain"
 /usr/bin/security set-keychain-settings "$test_keychain"
-release_env=(env -u SIGNING_IDENTITY -u NOTARY_PROFILE -u PATCHED_RELEASE_PUBLIC_KEY_OVERRIDE -u RELEASE_TEAM_ID
+release_env=(env -u SIGNING_IDENTITY -u INSTALLER_IDENTITY -u NOTARY_PROFILE -u PATCHED_RELEASE_PUBLIC_KEY_OVERRIDE -u RELEASE_TEAM_ID
              PATCHED_RELEASE_KEY_SERVICE="$test_service" PATCHED_RELEASE_KEYCHAIN="$test_keychain")
 expect_release_refusal() {
     local name=$1 message=$2 status
@@ -79,7 +79,7 @@ check_release_dmg() {
         printf 'Disk image contents: expected Applications and Patched.app, got: %s\n' "$entries" >&2; exit 1; }
     [[ -L "$dmg_mount/Applications" && "$(/usr/bin/readlink "$dmg_mount/Applications")" = /Applications ]] || {
         printf 'The disk image Applications entry is not a link to /Applications.\n' >&2; exit 1; }
-    [[ -d "$dmg_mount/Patched.app" && ! -L "$dmg_mount/Patched.app" ]]
+    [[ -d "$dmg_mount/Patched.app" && ! -L "$dmg_mount/Patched.app" ]] || { printf 'The disk image Patched.app is not a real folder.\n' >&2; exit 1; }
     [[ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$dmg_mount/Patched.app/Contents/Info.plist")" = "$PACKAGING_VERSION" ]] || {
         printf 'The app in the disk image is not version %s.\n' "$PACKAGING_VERSION" >&2; exit 1; }
     /usr/bin/codesign --verify --strict --deep --verbose=2 "$dmg_mount/Patched.app"
@@ -133,7 +133,7 @@ test_private_key=$("$stage/release-signing" generate-test-key)
 test_public_key=$(printf '%s\n' "$test_private_key" | "$stage/release-signing" public-key)
 embedded_key=$(/usr/bin/sed -n 's/^    public static let publicKeyBase64 = "\([A-Za-z0-9+\/=]*\)"$/\1/p' Sources/UpdateInstaller/SelfUpdate.swift)
 [[ "$embedded_key" = 3pXCQuK7pRsCXKXhXwld3tJw+yisZpSMKef3OjEsk/k= ]] || { printf 'Unexpected embedded release key.\n' >&2; exit 1; }
-[[ "$test_public_key" != "$embedded_key" ]]
+[[ "$test_public_key" != "$embedded_key" ]] || { printf 'The throwaway release key is the real one.\n' >&2; exit 1; }
 /usr/bin/security add-generic-password -s "$test_service" -a ed25519 -w "$test_private_key" -T /usr/bin/security "$test_keychain"
 unset test_private_key
 # A key that is not the one built into Patched: signed, but the self-check refuses to publish.
@@ -165,7 +165,7 @@ assert_key CFBundleIconFile AppIcon
 assert_key LSMinimumSystemVersion 13.0
 # A menu-bar app: no Dock icon until one of its windows is open (NativeClientWindowPresence).
 assert_key LSUIElement true
-# Interface text is looked up in the main bundle; English is the development and only localisation.
+# Interface text is looked up in the main bundle; English is the development language and the only one offered.
 assert_key CFBundleDevelopmentRegion en
 localizations=$(/usr/bin/plutil -extract CFBundleLocalizations json -o - "$plist")
 [[ "$localizations" = '["en"]' ]] || { printf 'Info.plist CFBundleLocalizations: expected ["en"], got %s\n' "$localizations" >&2; exit 1; }
@@ -197,23 +197,32 @@ if (packaging_require_release_requirement "$app" ABCDE12345) > "$stage/release-r
 fi
 /usr/bin/grep -q 'does not satisfy the Developer ID release requirement' "$stage/release-requirement.log"
 printf 'Release requirement matches self-update and refuses an ad-hoc signature.\n'
-[[ -x "$app/Contents/MacOS/Patched" && -x "$cli" && -x "$helper" ]]
+[[ -x "$app/Contents/MacOS/Patched" && -x "$cli" && -x "$helper" ]] || { printf 'An executable is missing from the app, or is not executable.\n' >&2; exit 1; }
 # The privileged helper's launchd plist: on-demand by Mach service only, running the helper inside this bundle.
 daemon_plist="$app/Contents/Library/LaunchDaemons/im.patched.helper.plist"
 /usr/bin/plutil -lint "$daemon_plist"
-[[ "$(/usr/bin/plutil -extract Label raw -o - "$daemon_plist")" = im.patched.helper ]]
-[[ "$(/usr/bin/plutil -extract BundleProgram raw -o - "$daemon_plist")" = Contents/MacOS/PatchedHelper ]]
-[[ "$(/usr/bin/plutil -extract MachServices.im\\.patched\\.helper raw -o - "$daemon_plist")" = true ]]
+[[ "$(/usr/bin/plutil -extract Label raw -o - "$daemon_plist")" = im.patched.helper ]] || { printf 'The helper plist has the wrong label.\n' >&2; exit 1; }
+[[ "$(/usr/bin/plutil -extract BundleProgram raw -o - "$daemon_plist")" = Contents/MacOS/PatchedHelper ]] || { printf 'The helper plist does not run the bundled helper.\n' >&2; exit 1; }
+[[ "$(/usr/bin/plutil -extract MachServices.im\\.patched\\.helper raw -o - "$daemon_plist")" = true ]] || { printf 'The helper plist does not offer its Mach service.\n' >&2; exit 1; }
 if /usr/bin/plutil -extract RunAtLoad raw -o - "$daemon_plist" > /dev/null 2>&1 || \
    /usr/bin/plutil -extract KeepAlive raw -o - "$daemon_plist" > /dev/null 2>&1 || \
    /usr/bin/plutil -extract ProgramArguments raw -o - "$daemon_plist" > /dev/null 2>&1; then
     printf 'The helper plist must not run at load, stay alive or take arguments.\n' >&2; exit 1
 fi
 printf 'Helper launchd plist is on-demand and points at the bundled helper.\n'
+# The Chinese translation is in the bundle; the app keeps it off until the user turns it on.
+for language in en zh-Hans; do
+    /usr/bin/plutil -lint "$app/Contents/Resources/$language.lproj/Localizable.strings" > /dev/null
+done
+[[ "$(/usr/bin/plutil -extract Cancel raw -o - "$app/Contents/Resources/zh-Hans.lproj/Localizable.strings")" = 取消 ]] || {
+    printf 'The Simplified Chinese text is missing.\n' >&2; exit 1; }
 # The brand icon is part of the bundle and is a real icon file with the 1024 pixel representation.
 icon="$app/Contents/Resources/AppIcon.icns"
 [[ -s "$icon" ]] || { printf 'Missing app icon: %s\n' "$icon" >&2; exit 1; }
 /usr/bin/file "$icon" | /usr/bin/grep -q 'Mac OS X icon' || { printf 'App icon is not an icns file: %s\n' "$icon" >&2; exit 1; }
+# A full-bleed icon looks bigger than other apps in the Dock and Finder.
+/usr/bin/iconutil -c iconset "$icon" -o "$stage/icon-check.iconset"
+swift -module-cache-path "$PACKAGING_ROOT/.build/packaging-module-cache" scripts/app-icon.swift check "$stage/icon-check.iconset/"icon_512x512?2x.png
 assert_universal() {
     local executable=$1 architecture
     for architecture in arm64 x86_64; do
@@ -271,25 +280,25 @@ PY
 done
 # The current CLI treats --help as usage with exit 2; do not run a real check.
 if "$cli" --help > "$stage/help.txt" 2>&1; then help_status=0; else help_status=$?; fi
-[[ $help_status -eq 0 || $help_status -eq 2 ]]
+[[ $help_status -eq 0 || $help_status -eq 2 ]] || { printf 'patched --help exited with an unexpected status.\n' >&2; exit 1; }
 /usr/bin/grep -q '^usage: patched check' "$stage/help.txt"
 if "$cli" --packaging-invalid-argument > "$stage/bad-argument.txt" 2>&1; then bad_status=0; else bad_status=$?; fi
-[[ $bad_status -eq 2 ]]
+[[ $bad_status -eq 2 ]] || { printf 'patched accepted an invalid argument, or exited with an unexpected status.\n' >&2; exit 1; }
 escaped_app="$stage/Patched & <test> \"quoted\" 'app'.app"
 /bin/bash scripts/schedule.sh install --target-dir "$stage/schedule" --app "$escaped_app"
 schedule="$stage/schedule/im.patched.check.plist"
-[[ "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$schedule")" = "$escaped_app/Contents/Helpers/patched" ]]
-[[ "$(/usr/bin/plutil -extract ProgramArguments.1 raw -o - "$schedule")" = check ]]
-[[ "$(/usr/bin/plutil -extract ProgramArguments.2 raw -o - "$schedule")" = --json ]]
-[[ "$(/usr/bin/plutil -extract Label raw -o - "$schedule")" = im.patched.check ]]
-[[ "$(/usr/bin/plutil -extract StartInterval raw -o - "$schedule")" = 10800 ]]
-! /usr/bin/plutil -extract StartCalendarInterval raw -o - "$schedule" > /dev/null 2>&1
-[[ "$(/usr/bin/plutil -extract StandardOutPath raw -o - "$schedule")" = "$stage/schedule/Logs/check.log" ]]
-[[ "$(/usr/bin/plutil -extract StandardErrorPath raw -o - "$schedule")" = "$stage/schedule/Logs/check-error.log" ]]
-[[ ! -e "$stage/schedule/Logs" ]]
+[[ "$(/usr/bin/plutil -extract ProgramArguments.0 raw -o - "$schedule")" = "$escaped_app/Contents/Helpers/patched" ]] || { printf 'The schedule does not run the CLI of the chosen app.\n' >&2; exit 1; }
+[[ "$(/usr/bin/plutil -extract ProgramArguments.1 raw -o - "$schedule")" = check ]] || { printf 'The schedule does not run patched check.\n' >&2; exit 1; }
+[[ "$(/usr/bin/plutil -extract ProgramArguments.2 raw -o - "$schedule")" = --json ]] || { printf 'The schedule does not ask for JSON.\n' >&2; exit 1; }
+[[ "$(/usr/bin/plutil -extract Label raw -o - "$schedule")" = im.patched.check ]] || { printf 'The schedule has the wrong label.\n' >&2; exit 1; }
+[[ "$(/usr/bin/plutil -extract StartInterval raw -o - "$schedule")" = 10800 ]] || { printf 'The schedule does not run every three hours.\n' >&2; exit 1; }
+! /usr/bin/plutil -extract StartCalendarInterval raw -o - "$schedule" > /dev/null 2>&1 || { printf 'The schedule has a calendar interval as well.\n' >&2; exit 1; }
+[[ "$(/usr/bin/plutil -extract StandardOutPath raw -o - "$schedule")" = "$stage/schedule/Logs/check.log" ]] || { printf 'The schedule writes its output somewhere else.\n' >&2; exit 1; }
+[[ "$(/usr/bin/plutil -extract StandardErrorPath raw -o - "$schedule")" = "$stage/schedule/Logs/check-error.log" ]] || { printf 'The schedule writes its errors somewhere else.\n' >&2; exit 1; }
+[[ ! -e "$stage/schedule/Logs" ]] || { printf 'Installing the schedule in a test folder created its log folder.\n' >&2; exit 1; }
 /bin/bash scripts/schedule.sh status --target-dir "$stage/schedule"
 /bin/bash scripts/schedule.sh remove --target-dir "$stage/schedule"
-[[ ! -e "$schedule" ]]
+[[ ! -e "$schedule" ]] || { printf 'Removing the schedule left its plist.\n' >&2; exit 1; }
 mkdir -p "$stage/release"
 printf 'Packaging checksum sentinel\n' > "$stage/checksum-sentinel"
 ln -s "$stage/checksum-sentinel" "$stage/release/Patched-$PACKAGING_VERSION.zip.sha256"
@@ -298,14 +307,14 @@ printf 'Stale disk image\n' > "$stage/release/Patched-$PACKAGING_VERSION.dmg"
 ln -s "$stage/checksum-sentinel" "$stage/release/Patched-$PACKAGING_VERSION.dmg.sha256"
 "${release_env[@]}" PATCHED_RELEASE_PUBLIC_KEY_OVERRIDE="$test_public_key" \
     /bin/bash scripts/release.sh "${build_options[@]}" --output-dir "$stage/release"
-[[ "$(cat "$stage/checksum-sentinel")" = 'Packaging checksum sentinel' ]]
-[[ ! -L "$stage/release/Patched-$PACKAGING_VERSION.zip.sha256" ]]
+[[ "$(cat "$stage/checksum-sentinel")" = 'Packaging checksum sentinel' ]] || { printf 'The release wrote through a checksum link.\n' >&2; exit 1; }
+[[ ! -L "$stage/release/Patched-$PACKAGING_VERSION.zip.sha256" ]] || { printf 'The release left a link in place of its zip checksum.\n' >&2; exit 1; }
 (cd "$stage/release" && /usr/bin/shasum -a 256 -c "Patched-$PACKAGING_VERSION.zip.sha256")
 check_release_dmg "$stage/release"
 # The .sig is one base64 line that verifies over the zip with the throwaway key, and with nothing else.
 release_zip="$stage/release/Patched-$PACKAGING_VERSION.zip"
 release_sig="$release_zip.sig"
-[[ -f "$release_sig" && ! -L "$release_sig" && "$(/usr/bin/wc -l < "$release_sig" | /usr/bin/tr -d ' ')" = 1 ]]
+[[ -f "$release_sig" && ! -L "$release_sig" && "$(/usr/bin/wc -l < "$release_sig" | /usr/bin/tr -d ' ')" = 1 ]] || { printf 'The release signature is missing, a link, or not one line.\n' >&2; exit 1; }
 /usr/bin/grep -Eq '^[A-Za-z0-9+/]{86}==$' "$release_sig"
 "$stage/release-signing" verify "$release_zip" "$release_sig" "$test_public_key"
 if "$stage/release-signing" verify "$release_zip" "$release_sig" "$embedded_key" > /dev/null 2>&1; then
@@ -318,15 +327,34 @@ if "$stage/release-signing" verify "$stage/tampered.zip" "$release_sig" "$test_p
 fi
 printf 'Release signature verified with the throwaway key; the real key and a tampered zip are refused.\n'
 # --unsigned-for-testing still builds a zip without the Keychain, and writes no signature.
-env -u SIGNING_IDENTITY -u NOTARY_PROFILE -u RELEASE_TEAM_ID PATCHED_RELEASE_KEY_SERVICE=im.patched.release-signing.absent \
+env -u SIGNING_IDENTITY -u INSTALLER_IDENTITY -u NOTARY_PROFILE -u RELEASE_TEAM_ID PATCHED_RELEASE_KEY_SERVICE=im.patched.release-signing.absent \
     PATCHED_RELEASE_KEYCHAIN="$stage/absent.keychain-db" \
     /bin/bash scripts/release.sh "${build_options[@]}" --unsigned-for-testing --output-dir "$stage/unsigned-release" \
     | /usr/bin/tee "$stage/unsigned-release.log"
-[[ -f "$stage/unsigned-release/Patched-$PACKAGING_VERSION.zip" && ! -e "$stage/unsigned-release/Patched-$PACKAGING_VERSION.zip.sig" ]]
+[[ -f "$stage/unsigned-release/Patched-$PACKAGING_VERSION.zip" && ! -e "$stage/unsigned-release/Patched-$PACKAGING_VERSION.zip.sig" ]] || { printf 'The unsigned release has no zip, or has a signature.\n' >&2; exit 1; }
 (cd "$stage/unsigned-release" && /usr/bin/shasum -a 256 -c "Patched-$PACKAGING_VERSION.zip.sha256")
 /usr/bin/grep -q 'the .dmg is not signed or notarised' "$stage/unsigned-release.log" || {
     printf 'The --unsigned-for-testing message does not mention the disk image.\n' >&2; exit 1; }
 check_release_dmg "$stage/unsigned-release"
+# The .pkg for organisations: only when asked for or testing, one app into /Applications, owned by root, no scripts.
+[[ ! -e "$stage/release/Patched-$PACKAGING_VERSION.pkg" ]] || { printf 'A release without INSTALLER_IDENTITY made a .pkg.\n' >&2; exit 1; }
+release_pkg="$stage/unsigned-release/Patched-$PACKAGING_VERSION.pkg"
+(cd "$stage/unsigned-release" && /usr/bin/shasum -a 256 -c "Patched-$PACKAGING_VERSION.pkg.sha256")
+/usr/sbin/pkgutil --expand-full "$release_pkg" "$stage/expanded-pkg"
+[[ "$(/usr/sbin/installer -pkginfo -pkg "$release_pkg" | /usr/bin/head -n 1)" = Patched ]] || { printf 'The .pkg is not titled Patched.\n' >&2; exit 1; }
+pkg_info="$stage/expanded-pkg/Patched-app.pkg/PackageInfo"
+/usr/bin/grep -q 'identifier="im.patched.app.pkg"' "$pkg_info"
+/usr/bin/grep -q 'install-location="/Applications"' "$pkg_info"
+/usr/bin/grep -q 'auth="root"' "$pkg_info"
+! /usr/bin/grep -Eq '<scripts|<relocate>' "$pkg_info" || { printf 'The .pkg has scripts or a movable app.\n' >&2; exit 1; }
+[[ ! -e "$stage/expanded-pkg/Patched-app.pkg/Scripts" ]] || { printf 'The .pkg has a Scripts folder.\n' >&2; exit 1; }
+[[ "$(cd "$stage/expanded-pkg/Patched-app.pkg/Payload" && /bin/ls -A)" = Patched.app ]] || { printf 'The .pkg installs something other than Patched.app.\n' >&2; exit 1; }
+/usr/bin/codesign --verify --strict --deep "$stage/expanded-pkg/Patched-app.pkg/Payload/Patched.app"
+[[ "$(/usr/bin/plutil -extract CFBundleShortVersionString raw -o - "$stage/expanded-pkg/Patched-app.pkg/Payload/Patched.app/Contents/Info.plist")" = "$PACKAGING_VERSION" ]] || {
+    printf 'The app in the .pkg is not version %s.\n' "$PACKAGING_VERSION" >&2; exit 1; }
+expect_release_refusal pkg-without-notary 'INSTALLER_IDENTITY requires SIGNING_IDENTITY and NOTARY_PROFILE' \
+    "${release_env[@]}" INSTALLER_IDENTITY=packaging-verification-unused /bin/bash scripts/release.sh "${build_options[@]}"
+printf 'Verified the .pkg: title, identifier, location, owner, contents, version and no scripts.\n'
 /usr/bin/ditto -x -k "$stage/release/Patched-$PACKAGING_VERSION.zip" "$stage/unpacked"
 /usr/bin/codesign --verify --deep --strict --verbose=2 "$stage/unpacked/Patched.app"
 /usr/bin/codesign --verify --strict --verbose=2 "$stage/unpacked/Patched.app/Contents/Helpers/patched"

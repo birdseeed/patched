@@ -13,6 +13,8 @@ public enum InstallRefusal: Error, Sendable, Equatable {
     case notInstallable(String)
     /// The app has a Mac App Store receipt; the App Store owns its updates.
     case appStoreManaged(String)
+    /// Moving an App Store app to its developer's own version was refused (AppStoreSwap.swift).
+    case appStoreSwap(AppStoreSwapProblem, String)
     /// A path is not what it must be: a symlink, not a directory, outside the expected place.
     case unsafePath(String)
     case insecureDownload(String)
@@ -105,6 +107,7 @@ public enum InstallRefusal: Error, Sendable, Equatable {
         case .unsupportedFormat: return "unsupported_format"
         case .notInstallable: return "not_installable"
         case .appStoreManaged: return "app_store_managed"
+        case .appStoreSwap(let problem, _): return problem.code
         case .unsafePath: return "unsafe_path"
         case .insecureDownload: return "insecure_download"
         case .download: return "download_failed"
@@ -164,6 +167,7 @@ public enum InstallRefusal: Error, Sendable, Equatable {
         case .unsupportedFormat(let d): return "unsupported download format: \(d)"
         case .notInstallable(let d): return "not installable: \(d)"
         case .appStoreManaged(let d): return "Update in the App Store (\(d))"
+        case .appStoreSwap(let problem, let d): return "\(problem.summary): \(d)"
         case .unsafePath(let d): return "unsafe path: \(d)"
         case .insecureDownload(let d): return "insecure download: \(d)"
         case .download(let d): return "download failed: \(d)"

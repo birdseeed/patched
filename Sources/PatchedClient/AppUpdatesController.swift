@@ -33,10 +33,16 @@ public protocol AppUpdateInstalling: Sendable {
     func deleteBackups(olderThan cutoff: Date?) -> BackupCleanupResult
     /// The folder the backups live in, for Show in Finder. nil when the state folders are unavailable.
     var backupsFolder: String? { get }
+    /// Replaces an App Store copy with its developer's own version, for a person's choice of that one app.
+    func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool) async throws -> AppUpdateReport
 }
 
 extension AppUpdateInstalling {
     public func resolveSettledUnfinished() async -> AppRecoveryResult { AppRecoveryResult(entries: []) }
+    /// Installers that cannot move an App Store app refuse to.
+    public func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool) async throws -> AppUpdateReport {
+        throw InstallRefusal.adminReplaceUnavailable("this installer cannot move App Store apps")
+    }
     /// Installers without backups report none and delete nothing.
     public func backupUsage() -> (apps: Int, bytes: Int64) { (0, 0) }
     public func deleteBackups(olderThan cutoff: Date?) -> BackupCleanupResult { BackupCleanupResult() }
@@ -417,7 +423,7 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
             case .vendorPackage: return String(localized: "Update available. Needs admin rights.")
             }
         case .notInstallable:
-            if let block = outcome?.edSignatureBlock { return block.message }
+            if let block = outcome?.edSignatureBlock { return PlainCheckText.text(block) }
             return String(localized: "Update found, but Patched can't confirm where it comes from, so it won't install it. Update it from the app itself.")
         case .packageUnsupported: return String(localized: "Installer package updates are turned off")
         case .appStoreUpdate: return String(localized: "Update in the App Store")
@@ -679,6 +685,10 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     @Published public private(set) var pendingQuit: AppUpdateQuitConfirmation?
     /// A click on a major upgrade's Upgrade… waits here for the user to confirm it.
     @Published public private(set) var pendingUpgrade: AppUpgradeConfirmation?
+    /// The question, or the result, of moving an app from the App Store or back (AppStoreMove.swift).
+    @Published public private(set) var appStorePrompt: AppStoreMovePrompt?
+    /// nil (fixtures, `inert()`): moving is never offered.
+    public var appStoreMoves: AppStoreMoveSupport?
     /// Apple's Installer is open; the view shows "Finish the installation in Apple's Installer, then press Done".
     @Published public private(set) var installerWait: AppUpdateInstallerWait?
     /// Experimental privileged replacement of root-owned apps (PATCHED_ENABLE_ADMIN_UPDATES=1). Off: as before.
@@ -856,11 +866,14 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         // no check makes a request or touches a cache it was not given.
         let curatedCatalogue: any CuratedCatalogueProviding = curated
             ?? (RealStateTripwire.isActive ? BaselineCatalogueProvider() : CuratedCatalogueProvider(fetcher: fetcher))
+        // Apps released on GitHub: the signed list, under the same rule.
+        let githubApps: any GitHubAppsProviding = RealStateTripwire.isActive ? StaticGitHubAppsProvider() : GitHubAppsProvider(fetcher: fetcher)
+        let githubReleases = GitHubReleaseStore(fetcher: fetcher, cacheDirectory: RealStateTripwire.isActive ? nil : CaskIndexProvider.defaultCacheDirectory)
         // The privileged helper is part of the admin path whenever this build can have one; it is used only while
         // it is registered, approved and wanted (read at each use).
         let helper = XPCPrivilegedHelper()
         let installer = LazyInstaller(state, admin: AdminUpdatePath.system(replacement: adminUpdates, packages: packageUpdates,
-                                                                            helper: helper))
+                                                                            helper: helper), fetcher: fetcher)
         // Read the catalogue from the state folder actually in use (as the CLI does), so the app and
         // the CLI never apply different ignore rules while a migration is held back.
         @Sendable func catalogueURL() -> URL {
@@ -871,7 +884,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         @Sendable func checker() throws -> UpdateChecker {
             do {
                 return UpdateChecker(fetcher: fetcher, caskIndex: index, catalogue: try UserCatalogue.load(from: catalogueURL()),
-                                     curated: curatedCatalogue)
+                                     curated: curatedCatalogue, githubApps: githubApps, githubReleases: githubReleases, homebrew: { HomebrewService.system.inventory() })
             } catch { throw AppUpdateCatalogueFailure(reason: "\(error)") }
         }
         let scan = inventoryScan(applicationsRoot: applicationsRoot)
@@ -889,6 +902,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             },
             installer: installer, adminUpdates: adminUpdates, packageUpdates: packageUpdates)
         controller.helperActive = { helper.isActive }
+        controller.appStoreMoves = .live()
         controller.setupProbe = { state.problem }
         controller.installerState = state
         controller.urlOpener = WorkspaceURLOpener()
@@ -912,13 +926,16 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         // Patched's own release lookup: never under the test tripwire, and only for an installed build that
         // knows its version.
         if let runningVersion, !RealStateTripwire.isActive {
-            controller.selfUpdateCheck = { await PatchedReleaseChecker.check(currentVersion: runningVersion, fetcher: fetcher) }
+            // Nor when whoever manages this Mac installs new versions of Patched: then it neither looks for nor offers one.
+            if !OrganisationInstall.current {
+                controller.selfUpdateCheck = { await PatchedReleaseChecker.check(currentVersion: runningVersion, fetcher: fetcher) }
+            }
             // macOS: Apple's feed and the Software Update plist. It reports only; nothing installs macOS.
             controller.macOSUpdateCheck = { await MacOSUpdateChecker.check(host: .current(), fetcher: fetcher, patchedVersion: runningVersion) }
             controller.selfRunningVersion = runningVersion
             // Self-update only for a real Patched.app; a `swift run` build keeps Download only.
             let bundle = Bundle.main
-            if bundle.bundlePath.hasSuffix(".app"), bundle.bundleIdentifier == PatchedReleaseKey.bundleID {
+            if bundle.bundlePath.hasSuffix(".app"), bundle.bundleIdentifier == PatchedReleaseKey.bundleID, !OrganisationInstall.current {
                 controller.selfInstaller = LiveSelfInstaller(state: state, appPath: bundle.bundlePath, runningVersion: runningVersion)
                 controller.selfTerminate = { NSApplication.shared.terminate(nil) }
             }
@@ -1054,7 +1071,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     public func check() {
         guard canCheck else { return }
         phase = .checking
-        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil
+        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil
         let mine = generation
         rowsBeforeCheck = rows
         let scanApps = scanApps, checkApps = checkApps
@@ -1153,7 +1170,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         checkTask?.cancel(); checkTask = nil
         stopSelfLookup()
         stopMacOSLookup()
-        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil
+        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil
         rows = rowsBeforeCheck
         phase = .idle
         summary = hasChecked ? Self.checkSummary(rows) : String(localized: "Check cancelled.")
@@ -1350,7 +1367,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         // A clicked update is recorded like any single-app run; the scheduled run's is the scheduled one.
         let trigger: HistoryRun.Trigger = automatic ? .scheduled : .singleApp
         isWorking = true
-        epoch += 1; pendingQuit = nil; pendingUpgrade = nil
+        epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil
         selfInstallStarts += 1
         selfInstall = .working(version: version, step: .downloading)
         let release = PatchedRelease(version: version, pageURL: own.url, assets: assets)
@@ -1589,7 +1606,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             self.summary = String(localized: "\(updated) updated") + (failed > 0 ? String(localized: ", \(failed) failed") : "")
                 + (skipped > 0 ? String(localized: ", \(skipped) skipped") : "")
                 + (store > 0 ? String(localized: ", \(store) to update in the App Store") : "")
-                + (storeFailed > 0 ? ". " + Self.appStoreOpenFailure : ".")
+                + (storeFailed > 0 ? SummaryPunctuation.nextSentence + Self.appStoreOpenFailure : SummaryPunctuation.stop)
             // Admin and installer rows are never installed here, whether known up front or found out, and
             // whether or not experimental admin updates are switched on. Installer-only updates count too.
             // Rows outside a notification's scope are not part of this run's report.
@@ -1597,9 +1614,9 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             if self.stopRequested { openPaths = [] }
             var note: String?
             if stopped > 0 { note = String(localized: "\(stopped) not attempted after Stop") }
-            if let waitingNote { note = [note, waitingNote].compactMap { $0 }.joined(separator: ", ") }
-            if store > 0 { note = [note, String(localized: "opened the App Store for \(store)")].compactMap { $0 }.joined(separator: ", ") }
-            if storeFailed > 0 { note = [note, String(localized: "couldn't open the App Store")].compactMap { $0 }.joined(separator: ", ") }
+            if let waitingNote { note = [note, waitingNote].compactMap { $0 }.joined(separator: SummaryPunctuation.comma) }
+            if store > 0 { note = [note, String(localized: "opened the App Store for \(store)")].compactMap { $0 }.joined(separator: SummaryPunctuation.comma) }
+            if storeFailed > 0 { note = [note, String(localized: "couldn't open the App Store")].compactMap { $0 }.joined(separator: SummaryPunctuation.comma) }
             // Recorded before `onFinished`, so a summary notification can point at this run.
             self.recordRun(start, trigger: trigger, items: items, note: note)
             // The Updates window asks once, after the run, about the apps that were open; `launch` offers it
@@ -1720,7 +1737,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             }
             self.updateAllProgress = nil
             self.summary = String(localized: "\(updated) updated") + (failed > 0 ? String(localized: ", \(failed) failed") : "")
-                + (stopped > 0 ? String(localized: ", \(stopped) skipped") : "") + "."
+                + (stopped > 0 ? String(localized: ", \(stopped) skipped") : "") + SummaryPunctuation.stop
             // An enforced run is recorded before its summary, so the summary notification can point at it.
             if enforced != nil { record() }
             onFinished?(UpdateAllSummary(updated: updated, failed: failed, skippedOpen: 0, needsAdmin: needsAdmin, stopped: stopped,
@@ -1760,6 +1777,83 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             if await opener.openAppStoreUpdates() { return }
             self?.mutate(id) { $0.result = .init(kind: .info, text: Self.appStoreOpenFailure) }
         }
+    }
+
+    // MARK: Moving from the App Store
+
+    /// A click on Move to Developer's Version…: asks first, saying what happens to the app's data.
+    public func askToMoveFromAppStore(id: String) {
+        guard let row = row(id: id), canMoveFromAppStore(row), let swap = appStoreMove(row) else { return }
+        guard helperActive() else {
+            appStorePrompt = .notice(path: id, title: String(localized: "Patched needs its admin helper"),
+                message: String(localized: "Apps from the App Store belong to the system. Turn on “Update apps that need admin rights” in Patched's Settings, then try again."))
+            return
+        }
+        appStorePrompt = .move(swap, row: row, isOpen: row.bundleID.map { appIsRunning($0, row.path) } ?? false, epoch: epoch)
+    }
+
+    /// A click on Go Back to the App Store…: explains the steps, which are the user's to take.
+    public func askToReturnToAppStore(id: String) {
+        guard let row = row(id: id), !isWorking, let swap = appStoreReturn(row) else { return }
+        appStorePrompt = .goBack(swap, row: row, epoch: epoch)
+    }
+
+    public func dismissAppStorePrompt() { appStorePrompt = nil }
+
+    /// Acts only if the question is still about the current state of the same row.
+    public func confirmAppStorePrompt(_ prompt: AppStoreMovePrompt) {
+        appStorePrompt = nil
+        guard prompt.epoch == epoch, !isWorking, phase == .idle, let row = row(id: prompt.path),
+              row.installedVersion == prompt.installedVersion else { return }
+        switch prompt.kind {
+        case .notice: return
+        case .goBack(let swap):
+            guard appStoreReturn(row) == swap else { return }
+            appStoreMoves?.reveal(row.path)
+            if !urlOpener.open(AppStoreLinks.appURL(trackID: swap.appStoreID)) {
+                appStorePrompt = .notice(path: row.path, title: String(localized: "Couldn't open the App Store"),
+                    message: String(localized: "Open the App Store yourself and search for \(row.name)."))
+            }
+        case .move(let swap):
+            guard canMoveFromAppStore(row), appStoreMove(row) == swap else { return }
+            let start = beginRun()
+            var finished: AppStoreMovePrompt?
+            launch {
+                finished = await self.performAppStoreMove(swap, row: row, quit: prompt.quits, start: start)
+            } then: { self.appStorePrompt = finished }
+        }
+    }
+
+    private func performAppStoreMove(_ swap: AppStoreSwap, row: AppUpdateRow, quit: Bool, start: RunStart) async -> AppStoreMovePrompt {
+        let path = row.path
+        mutate(path) { $0.activity = .updating; $0.result = nil }
+        let step: StepResult
+        let prompt: AppStoreMovePrompt
+        do {
+            let report = try await installer.moveFromAppStore(swap, appAt: path, quitIfRunning: quit)
+            if let bundleID = row.bundleID { appStoreMoves?.store.moved.insert(bundleID) }
+            let text = Self.reportText(name: row.name, report)
+            mutate(path) {
+                $0.installedVersion = report.toVersion; $0.installedDisplayVersion = nil; $0.status = .needsRecheck
+                $0.outcome = nil; $0.latestVersion = nil; $0.result = .init(kind: .success, text: text)
+            }
+            stepInfo[path] = StepInfo(newVersion: report.toVersion)
+            await refreshRow(path)
+            step = .updated
+            prompt = .notice(path: path, title: String(localized: "\(row.name) has moved"),
+                             message: swap.data != .signInAgain
+                                ? String(localized: "Patched now keeps \(row.name) up to date.")
+                                : String(localized: "Patched now keeps \(row.name) up to date. Open it and sign in to carry on."))
+        } catch {
+            let text = Self.moveFailure(name: row.name, error)
+            mutate(path) { $0.result = .init(kind: .failure, text: text) }
+            stepInfo[path] = StepInfo(detail: (error as? InstallRefusal).map { "\($0.code): \($0.message)" } ?? "\(error)")
+            step = .failed
+            prompt = .notice(path: path, title: String(localized: "\(row.name) wasn't moved"), message: text)
+        }
+        recordRun(start, trigger: .singleApp, items: [historyItem(path: path, before: row, step)])
+        mutate(path) { $0.activity = .idle }
+        return prompt
     }
 
     // MARK: Ignoring
@@ -2063,7 +2157,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// Internal so the Self Service controller shares the same busy state.
     func launch(_ work: @escaping @MainActor () async -> Void, then: (@MainActor () -> Void)? = nil) {
         isWorking = true
-        epoch += 1; pendingQuit = nil; pendingUpgrade = nil; deferredQuit = nil
+        epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil; deferredQuit = nil
         operation = Task { [weak self] in
             await work()
             guard let self else { return }
@@ -2322,7 +2416,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         if start.notChecked > 0, outcome != .deferred {
             let missed = start.notChecked == 1 ? String(localized: "couldn't check 1 app")
                                                : String(localized: "couldn't check \(start.notChecked) apps")
-            note = [note, missed].compactMap { $0 }.joined(separator: ", ")
+            note = [note, missed].compactMap { $0 }.joined(separator: SummaryPunctuation.comma)
         }
         let run = HistoryRun(startedAt: start.at, finishedAt: max(start.at, historyNow()), trigger: trigger,
                              appsChecked: start.appsChecked, updatesFound: start.updatesFound, outcome: outcome, note: note, items: items)
@@ -2486,7 +2580,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             let usable = row.bundleID == nil ? nil : match
             rows[index].rollbackUnsupported = usable?.installedByPackage == true
             rows[index].rollbackVersion = usable.flatMap {
-                $0.installedByPackage == true ? nil : Self.versionText(short: $0.shortVersion, build: $0.build)
+                // An App Store copy goes back through the App Store, never from its backup.
+                $0.installedByPackage == true || $0.isAppStoreCopy ? nil : Self.versionText(short: $0.shortVersion, build: $0.build)
             }
         }
     }
@@ -2506,10 +2601,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     nonisolated static func versionText(short: String?, build: String?) -> String { InstallTarget.versionText(short, build) }
 
     nonisolated static func reportText(name: String, _ report: AppUpdateReport) -> String {
-        OutcomeText.line(name: name, status: report.status, from: report.fromVersion, to: report.toVersion,
-            backupFolder: report.backupFolder, reason: report.leftovers.isEmpty ? nil : "cleanup_incomplete",
-            detail: report.leftovers.isEmpty ? nil : "could not remove (use Recover): " + report.leftovers.joined(separator: ", "),
-            note: report.note)
+        PlainOutcomeText.update(name: name, report)
     }
 
     @_spi(Testing) nonisolated public static func refusalResult(name: String, _ refusal: InstallRefusal, format: ArtifactFormat?) -> AppUpdateRow.Result {
@@ -2602,7 +2694,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             && VendorPackages.route(forBundleID: outcome.app.bundleID, appPath: outcome.app.path, teamID: outcome.teamID) != nil
     }
 
-    nonisolated static func makeRow(_ outcome: AppCheckOutcome, icon: LocalInstalledIcon?, adminUpdates: Bool = false,
+    @_spi(Testing) public nonisolated static func makeRow(_ outcome: AppCheckOutcome, icon: LocalInstalledIcon?, adminUpdates: Bool = false,
                                     packageUpdates: Bool = false, needsAdmin: Bool = false, helper: Bool = false) -> AppUpdateRow {
         let app = outcome.app
         let installed = versionText(short: app.shortVersion, build: app.build)
@@ -2612,7 +2704,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         switch outcome.result {
         case .upToDate: status = .upToDate; latest = installed
         case .noSource: status = .noSource
-        case .refused(let reason): status = .refused(reason.message)
+        case .refused(let reason): status = .refused(PlainCheckText.text(reason))
         case .updateAvailable(let offer):
             latest = offer.displayVersion
             if outcome.isAppStoreUpdate { status = .appStoreUpdate }
@@ -2752,8 +2844,12 @@ struct LazyInstaller: AppUpdateInstalling {
     let state: LazyState
     /// The experimental admin path, present only when admin updates are switched on.
     let admin: AdminUpdatePath?
-    init(_ state: LazyState, admin: AdminUpdatePath? = nil) { self.state = state; self.admin = admin }
-    private func real() throws -> UpdateInstaller { UpdateInstaller(locations: try state.result.get(), adminPath: admin) }
+    /// For looking up the developer's version of an App Store app. nil: that is refused.
+    let fetcher: (any HTTPFetching)?
+    init(_ state: LazyState, admin: AdminUpdatePath? = nil, fetcher: (any HTTPFetching)? = nil) {
+        self.state = state; self.admin = admin; self.fetcher = fetcher
+    }
+    private func real() throws -> UpdateInstaller { UpdateInstaller(locations: try state.result.get(), adminPath: admin, homebrew: .system) }
     func update(_ outcome: AppCheckOutcome, quitIfRunning: Bool) async throws -> AppUpdateReport {
         try await real().update(outcome, quitIfRunning: quitIfRunning, admin: nil)
     }
@@ -2769,6 +2865,10 @@ struct LazyInstaller: AppUpdateInstalling {
     }
     func rollBack(appAt path: String, quitIfRunning: Bool, admin: AdminInteraction?) async throws -> AppUpdateReport {
         try await real().rollBack(appAt: path, quitIfRunning: quitIfRunning, admin: admin)
+    }
+    func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool) async throws -> AppUpdateReport {
+        guard let fetcher else { throw InstallRefusal.adminReplaceUnavailable("no way to look up the developer's version") }
+        return AppUpdateReport(try await real().moveFromAppStore(swap, appAt: path, quitIfRunning: quitIfRunning, fetcher: fetcher))
     }
     func recoverUnfinished(quitIfRunning: Bool) async -> AppRecoveryResult {
         guard let installer = try? real() else { return AppRecoveryResult(entries: []) }

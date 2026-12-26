@@ -86,6 +86,26 @@ public enum Unpacker {
         guard result.succeeded else { throw InstallRefusal.unpackFailed("ditto copy: \(result.summary)") }
     }
 
+    /// Removes Finder information and resource forks from the files and folders of an unpacked app, before it is verified. Some
+    /// developers' disk images (Google Chrome's, for one) carry them. No signature covers them, and `codesign
+    /// --verify --strict` refuses an app that has any, though Patched's own check accepts it; without them the installed
+    /// app has only what its developer signed. Nothing else is changed, and an attribute that can't be removed is left.
+    static func removeFinderData(in bundle: String) {
+        guard let enumerator = FileManager.default.enumerator(atPath: bundle) else { return }
+        func clean(_ file: String) {
+            guard let info = FileSafety.lstatInfo(file), [S_IFREG, S_IFDIR].contains(info.st_mode & S_IFMT) else { return }
+            for name in ["com.apple.FinderInfo", "com.apple.ResourceFork"] where getxattr(file, name, nil, 0, 0, XATTR_NOFOLLOW) >= 0 {
+                if removexattr(file, name, XATTR_NOFOLLOW) == 0 { continue }
+                // Read-only: writable only for as long as this takes.
+                guard errno == EACCES, chmod(file, info.st_mode & 0o7777 | S_IWUSR) == 0 else { continue }
+                removexattr(file, name, XATTR_NOFOLLOW)
+                chmod(file, info.st_mode & 0o7777)
+            }
+        }
+        clean(bundle)
+        for case let relative as String in enumerator { clean(bundle + "/" + relative) }
+    }
+
     /// True when something is mounted at `path` (its device differs from its parent's).
     public static func isMountPoint(_ path: String) -> Bool {
         guard let here = FileSafety.lstatInfo(path), let parent = FileSafety.lstatInfo((path as NSString).deletingLastPathComponent) else {

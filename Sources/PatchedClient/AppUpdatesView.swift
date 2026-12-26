@@ -121,6 +121,7 @@ public struct AppUpdatesView: View {
         } message: { pending in
             Text(verbatim: pending.message)
         }
+        .appStoreMoveAlert(controller)
         .sheet(isPresented: Binding(get: { controller.installerWait != nil }, set: { _ in })) {
             if let wait = controller.installerWait { InstallerWaitSheet(wait: wait) { controller.finishInstaller() } }
         }
@@ -221,12 +222,13 @@ private struct AppUpdateRowView: View {
             actions
             // The menu keeps its place while another update runs (Hide is then disabled, not removed), and rows
             // with no menu at all keep an invisible one, so every row's buttons line up.
-            if controller.offersHide(row) || row.rollbackVersion != nil {
+            if controller.offersHide(row) || row.rollbackVersion != nil || controller.appStoreMove(row) != nil || controller.appStoreReturn(row) != nil {
                 Menu {
                     if let backup = row.rollbackVersion {
                         Button(action: { controller.rollBack(id: row.id) }) { Text("Roll back to \(backup)") }
                             .disabled(!controller.canRollBack(row))
                     }
+                    AppStoreMoveMenuItems(row: row, controller: controller)
                     if controller.offersHide(row) {
                         Button("Hide") { controller.ignore(id: row.id) }.disabled(!controller.canIgnore(row))
                     }

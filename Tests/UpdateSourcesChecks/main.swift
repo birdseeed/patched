@@ -1636,6 +1636,16 @@ check("self release: the real fetcher refuses a redirect off api.github.com, and
     try expectEqual(HTTPSRedirectPolicy.decide(URLRequest(url: URL(string: "http://api.github.com/x")!), allowedHosts: ["api.github.com"]) == nil, true, "http redirect")
 }
 
+check("artifact format: the path first, then an extension=zip or dmg in the query, then the type") {
+    func format(_ text: String, _ type: String? = nil) -> ArtifactFormat { ArtifactFormat.infer(from: URL(string: text)!, mimeType: type) }
+    try expectEqual(format("https://web.example.com/release/?version=27.1&extension=zip&configuration=Release"), .zip)
+    try expectEqual(format("https://example.com/get?extension=DMG"), .dmg)
+    try expectEqual(format("https://example.com/a.dmg?extension=zip"), .dmg)
+    try expectEqual(format("https://example.com/get?extension=pkg"), .unknown)
+    try expectEqual(format("https://example.com/get", "application/zip"), .zip)
+    try expectEqual(format("https://example.com/get"), .unknown)
+}
+
 // MARK: macOS updates (MacOSUpdateChecks.swift)
 
 registerMacOSUpdateChecks()
@@ -1644,10 +1654,15 @@ registerMacOSUpdateChecks()
 
 registerCuratedCatalogueChecks()
 registerSecurityFixChecks()
+registerGitHubReleaseChecks()
 
 // MARK: Major upgrades (MajorUpgradeChecks.swift)
 
 registerMajorUpgradeChecks()
+
+// MARK: Apps installed with Homebrew (HomebrewInstalledChecks.swift)
+
+registerHomebrewInstalledChecks()
 
 // MARK: Runner
 

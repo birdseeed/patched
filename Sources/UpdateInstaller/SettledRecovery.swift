@@ -22,7 +22,7 @@ extension SwapEngine {
                 return false
             }
             // The same condition recoverPrivileged completes on.
-            return (journal.newShortVersion != journal.oldShortVersion || journal.newBuild != journal.oldBuild)
+            return (journal.fromAppStore == true || journal.newShortVersion != journal.oldShortVersion || journal.newBuild != journal.oldBuild)
                 && (try? verifyInstalled(journal)) != nil
         }
         // Without admin rights: the swap happened and the new bundle is in place. Recovery then backs up the old

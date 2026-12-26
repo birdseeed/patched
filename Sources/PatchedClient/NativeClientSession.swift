@@ -15,6 +15,10 @@ import UpdateSources
     /// The History screen's runs, read from `appUpdates.history` when shown.
     public let history: HistoryController
     private var availableVisibility: AnyCancellable?
+    /// The Homebrew switches, and the command-line packages listed while the second is on.
+    public let homebrew: HomebrewSettings
+    public let homebrewPackages: HomebrewPackagesController
+    private var packagesVisibility: AnyCancellable?
     public let openAtLogin: OpenAtLoginController
     public let notificationStatus: NotificationStatusController
     /// The Install updates automatically setting, with any organisation override.
@@ -51,6 +55,8 @@ import UpdateSources
         appUpdates = live
         history = HistoryController(store: { [weak live] in live?.history })
         selfService = SelfServiceController.live(updates: live)
+        homebrew = HomebrewSettings.system()
+        homebrewPackages = HomebrewPackagesController(manager: HomebrewService.system)
         urlOpener = live.urlOpener
         whatsNew = WhatsNewNotice.system(opener: live.urlOpener)
         // Construction touches nothing else real: the login item, notification centre and stored check time
@@ -99,7 +105,8 @@ import UpdateSources
         notificationStatus: NotificationStatusController? = nil, selfService: SelfServiceController? = nil,
         automaticUpdates: AutomaticUpdateSettings? = nil, macOSReminders: MacOSReminderSettings? = nil,
         enforcedUpdates: EnforcedUpdates? = nil, backupRetention: BackupRetentionSettings? = nil,
-        updateWait: AppUpdateWaitSettings? = nil) {
+        updateWait: AppUpdateWaitSettings? = nil, homebrew: HomebrewSettings? = nil,
+        homebrewPackages: HomebrewPackagesController? = nil) {
         let setup = firstRun ?? NativeFirstRunController(navigation: navigation, completion: MemorySetupCompletion(completed: true))
         precondition(setup.navigation === navigation, "Testing first-run owners must match the session")
         self.navigation = navigation
@@ -111,6 +118,9 @@ import UpdateSources
         self.selfService = selfService ?? SelfServiceController(
             updates: self.appUpdates, catalogue: { .notManaged }, scan: { [] }, teamID: { _ in nil },
             installer: UnavailableSelfServiceInstaller())
+        self.homebrew = homebrew ?? HomebrewSettings.inMemory()
+        // Unless a fixture gives one, there is no Homebrew.
+        self.homebrewPackages = homebrewPackages ?? HomebrewPackagesController(manager: HomebrewService(prefixes: []))
         // A given opener serves the support links, Notification Settings and the App Store; otherwise nothing is ever opened.
         let opener = urlOpener ?? InertURLOpener()
         if urlOpener != nil { self.appUpdates.urlOpener = opener }
@@ -140,7 +150,8 @@ import UpdateSources
         // An automatic self-update leaves its version for the reopened copy, which announces it once.
         appUpdates.onAutomaticSelfUpdateInstalled = { [weak automatic = automaticUpdates] version in automatic?.noteSelfUpdateInstalled(version) }
     }
-    /// Available is listed in the sidebar only while a catalogue is managed on this Mac (valid or not).
+    /// Available is listed in the sidebar only while a catalogue is managed on this Mac (valid or not), and Homebrew
+    /// only while its setting is on.
     private func bindAvailableVisibility() {
         let navigation = navigation, controller = selfService
         navigation.setAvailableShown(controller.isManaged || controller.catalogueProblem != nil)
@@ -149,6 +160,9 @@ import UpdateSources
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { navigation.setAvailableShown($0) }
+        navigation.setPackagesShown(homebrew.packages.isOn)
+        packagesVisibility = homebrew.$packages.map(\.isOn).removeDuplicates().receive(on: DispatchQueue.main)
+            .sink { navigation.setPackagesShown($0) }
     }
     /// Reads the managed catalogue and the installed apps again (no network). The window calls this when it opens.
     public func reloadSelfService() async { await selfService.reload() }
@@ -204,6 +218,9 @@ public struct NativeClientRootView: View {
                 .frame(minHeight: 440)
         case .available:
             AvailableView(controller: session.selfService)
+                .frame(minHeight: 440)
+        case .packages:
+            HomebrewPackagesView(controller: session.homebrewPackages)
                 .frame(minHeight: 440)
         case .history:
             HistoryView(history: session.history, updates: session.appUpdates)

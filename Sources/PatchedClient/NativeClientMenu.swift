@@ -498,6 +498,7 @@ public struct NativeClientMenuView: View {
 /// Patched will quit and reopen." and installs only once that is confirmed. Progress and failures show below.
 struct SelfUpdateLine: View {
     let text: String
+    let version: String
     var state: SelfInstallState = .idle
     var canInstall = false
     let download: () -> Void
@@ -508,7 +509,6 @@ struct SelfUpdateLine: View {
     var confirm: () -> Void = {}
     var cancel: () -> Void = {}
 
-    private var version: String { text.replacingOccurrences(of: "Patched ", with: "").replacingOccurrences(of: " is available", with: "") }
     private var showsUpdate: Bool { canInstall && !state.isConfirming && !state.isBusy }
 
     var body: some View {
@@ -569,7 +569,7 @@ struct SelfUpdateLine: View {
 extension AppUpdatesController {
     /// The self-update line for this controller's current state.
     func selfUpdateLine(_ own: SelfUpdate) -> SelfUpdateLine {
-        SelfUpdateLine(text: own.text, state: selfInstall, canInstall: canInstallSelfUpdate,
+        SelfUpdateLine(text: own.text, version: own.version, state: selfInstall, canInstall: canInstallSelfUpdate,
                        download: { [weak self] in self?.downloadSelfUpdate() },
                        update: { [weak self] in self?.requestSelfUpdate() },
                        whatsNew: { [weak self] in self?.openSelfUpdateReleaseNotes() },

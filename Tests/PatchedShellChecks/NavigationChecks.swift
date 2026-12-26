@@ -36,6 +36,16 @@ import PatchedShell
         state.setAvailableShown(false)
         try expect(state.destination == .updates && events == [.available, .updates], "Hiding Available left it selected: \(events)")
     }
+    check("navigation: Homebrew is listed after Applications only when shown, and cannot be reached otherwise") {
+        let state = fixtureNavigation(destination: .packages)
+        try expect(state.destination == .updates && !state.select(.packages) && state.mainDestinations == expectedMain, "Hidden Homebrew was reachable")
+        state.setPackagesShown(true)
+        try expect(state.mainDestinations == [.updates, .applications, .packages, .history] && state.label(for: .packages) == "Homebrew",
+                   "Homebrew missing or misplaced: \(state.mainDestinations)")
+        try expect(state.select(.packages), "Shown Homebrew refused")
+        state.setPackagesShown(false)
+        try expect(state.destination == .updates && state.mainDestinations == expectedMain, "Hiding Homebrew left it selected")
+    }
     check("navigation: a new navigation never starts on a hidden Available") {
         let state = fixtureNavigation(destination: .available)
         try expect(state.destination == .updates && !state.availableShown, "started on hidden Available")

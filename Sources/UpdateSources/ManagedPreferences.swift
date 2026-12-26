@@ -28,6 +28,24 @@ public struct SystemManagedPreferences: ManagedPreferenceReading {
     }
 }
 
+/// Every key an organisation can set for `im.patched.app`. `scripts/check-organisation-kit.mjs` keeps this list, the
+/// sample profile, the Jamf Pro settings form and the guide in `docs/organisations/` the same.
+public enum ManagedPreferenceKeys {
+    public static let all = [
+        "AutomaticUpdatesEnabled",
+        "AutomaticUpdatesTime",
+        "AutomaticSelfUpdatesEnabled",
+        "AppUpdateWaitDays",
+        "OpenAppDeferrals",
+        "OpenAppCountdownMinutes",
+        "AdminHelperEnabled",
+        "HomebrewRecords",
+        "HomebrewPackages",
+        "SelfServiceCatalogue",
+        "setupCompleted",
+    ]
+}
+
 /// What the managed preferences say about one key.
 public enum ManagedSetting<Value: Equatable & Sendable>: Equatable, Sendable {
     /// Not managed: the user's own setting applies.

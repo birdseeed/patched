@@ -58,11 +58,19 @@ icon_source="$PACKAGING_ROOT/packaging/brand/app-icon-1024.png"
 mkdir -p "$app/Contents/Resources"
 iconset="$stage/AppIcon.iconset"
 mkdir -p "$iconset"
+# The brand PNG fills its canvas; macOS icons need a clear margin around the rounded square.
+icon_canvas="$stage/app-icon-canvas.png"
+swift -module-cache-path "$CLANG_MODULE_CACHE_PATH" "$PACKAGING_ROOT/scripts/app-icon.swift" render "$icon_source" "$icon_canvas"
 for size in 16 32 128 256 512; do
-    /usr/bin/sips -z "$size" "$size" "$icon_source" --out "$iconset/icon_${size}x${size}.png" > /dev/null
-    /usr/bin/sips -z "$((size * 2))" "$((size * 2))" "$icon_source" --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
+    /usr/bin/sips -z "$size" "$size" "$icon_canvas" --out "$iconset/icon_${size}x${size}.png" > /dev/null
+    /usr/bin/sips -z "$((size * 2))" "$((size * 2))" "$icon_canvas" --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
 done
 /usr/bin/iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+# The Simplified Chinese translation is off unless the user turns it on (InterfaceLanguage.swift). The empty
+# English table names English as a language the app has; its text is in the source.
+mkdir -p "$app/Contents/Resources/en.lproj" "$app/Contents/Resources/zh-Hans.lproj"
+/usr/bin/plutil -create binary1 "$app/Contents/Resources/en.lproj/Localizable.strings"
+/usr/bin/plutil -convert binary1 -o "$app/Contents/Resources/zh-Hans.lproj/Localizable.strings" "$PACKAGING_ROOT/packaging/zh-Hans.strings"
 packaging_render packaging/Info.plist.template "$app/Contents/Info.plist" \
     "VERSION=$PACKAGING_VERSION" "BUILD_NUMBER=$build_number" "RELEASE_TEAM_ID=$release_team_id"
 sign_args=(--force --options runtime --entitlements "$PACKAGING_ROOT/packaging/Patched.entitlements")

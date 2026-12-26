@@ -300,6 +300,9 @@ public enum SelfUpdateSoak {
     /// Under "Also update Patched itself", in Settings and first-run setup.
     public static let selfUpdatesDetailText = String(localized: "Patched installs its own new versions a day after they come out, without asking, then reopens and lets you know it was updated.")
 
+    /// In place of `selfUpdatesDetailText` when whoever manages this Mac installs new versions of Patched.
+    public static let organisationInstallText = String(localized: "Patched was installed here for everyone who uses this Mac, so whoever manages the Mac installs new versions of it.")
+
     @Published public private(set) var isEnabled = false
     @Published public private(set) var time = TimeOfDay.default
     @Published public private(set) var enabledLocked = false
@@ -324,9 +327,12 @@ public enum SelfUpdateSoak {
 
     private let store: any AutomaticUpdateStoring
     private let managed: ManagedPreferences
+    /// Whoever manages this Mac installs new versions of Patched (see `OrganisationInstall`): "Also update Patched
+    /// itself" is off and locked, whatever the user or a managed value says.
+    public let organisationInstall: Bool
 
-    public init(store: any AutomaticUpdateStoring, managed: ManagedPreferences) {
-        self.store = store; self.managed = managed
+    public init(store: any AutomaticUpdateStoring, managed: ManagedPreferences, organisationInstall: Bool = false) {
+        self.store = store; self.managed = managed; self.organisationInstall = organisationInstall
         refresh()
         // Once, on the first run of a Patched where the box works on its own: a stored tick that was dormant because
         // automatic updates were off would otherwise start installing Patched with no new choice. Clear it.
@@ -337,7 +343,8 @@ public enum SelfUpdateSoak {
     }
 
     public static func system() -> AutomaticUpdateSettings {
-        AutomaticUpdateSettings(store: DefaultsAutomaticUpdateStore(), managed: ManagedPreferences())
+        AutomaticUpdateSettings(store: DefaultsAutomaticUpdateStore(), managed: ManagedPreferences(),
+                                organisationInstall: OrganisationInstall.current)
     }
 
     /// Reads the stored choice and the managed preferences again.
@@ -363,6 +370,7 @@ public enum SelfUpdateSoak {
         case .notManaged where enabledLocked && !isEnabled: selfUpdatesChoice = false; selfUpdatesLocked = true
         case .notManaged: selfUpdatesChoice = store.selfUpdatesEnabled; selfUpdatesLocked = false
         }
+        if organisationInstall { selfUpdatesChoice = false; selfUpdatesLocked = true }
         managedValueIgnored = ignored
         refreshOpenApps()
         let offer = noteShownThisSession || (store.selfUpdateNotePending && !store.selfUpdateNoteDone)

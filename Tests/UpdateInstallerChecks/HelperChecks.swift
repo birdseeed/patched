@@ -20,7 +20,29 @@ final class FakeHelper: PrivilegedHelperServing, @unchecked Sendable {
     private(set) var replacements: [(target: String, staged: String)] = []
     private(set) var packages: [(package: String, target: String)] = []
 
+    var failStoreMove: InstallRefusal?
+    /// What moving an app from the App Store does to the new copy.
+    var onStoreMove: (@Sendable (String) throws -> Void)?
+    private(set) var storeMoves: [String] = []
+    private(set) var storeRestores: [String] = []
+
     var isActive: Bool { lock.withLock { active } }
+
+    func replaceAppStoreApplication(at target: String, withStagedBundleAt staged: String) async throws {
+        let (failure, hook) = lock.withLock { () -> (InstallRefusal?, (@Sendable (String) throws -> Void)?) in
+            storeMoves.append(target); return (failStoreMove, onStoreMove)
+        }
+        if let failure { throw failure }
+        try FileManager.default.removeItem(atPath: target)
+        try FileManager.default.copyItem(atPath: staged, toPath: target)
+        try hook?(target)
+    }
+
+    func restoreAppStoreApplication(at target: String, toBundleAt staged: String) async throws {
+        lock.withLock { storeRestores.append(target) }
+        try FileManager.default.removeItem(atPath: target)
+        try FileManager.default.copyItem(atPath: staged, toPath: target)
+    }
 
     func replaceApplication(at target: String, withStagedBundleAt staged: String) async throws {
         let failure = lock.withLock { () -> InstallRefusal? in replacements.append((target, staged)); return failReplace }
@@ -295,6 +317,50 @@ func registerHelperChecks() {
             catch is InstallRefusal {}
         }
         try expect(!FileSafety.exists(root + "/c1") && !FileSafety.exists(root + "/c4"), "partial copy left")
+    }
+    check("bundle digest: any change to a file, name, link or run permission changes it; owners' other bits and dates don't") {
+        let root = NSTemporaryDirectory() + "digest-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        let fm = FileManager.default
+        func make(_ name: String) throws -> String {
+            let app = root + "/" + name
+            try fm.createDirectory(atPath: app + "/Contents/MacOS", withIntermediateDirectories: true)
+            try fm.createDirectory(atPath: app + "/Contents/Empty", withIntermediateDirectories: true)
+            try Data("tool".utf8).write(to: URL(fileURLWithPath: app + "/Contents/MacOS/Tool"))
+            chmod(app + "/Contents/MacOS/Tool", 0o755)
+            try Data("info".utf8).write(to: URL(fileURLWithPath: app + "/Contents/Info.plist"))
+            try fm.createSymbolicLink(atPath: app + "/Contents/Link", withDestinationPath: "MacOS/Tool")
+            return app
+        }
+        let first = try make("a"), reference = try BundleDigest.sha256Hex(ofTreeAt: first)
+        try expectEqual(reference.count, 64)
+        let same = try make("b")
+        chmod(same + "/Contents/Info.plist", 0o600)
+        try fm.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: same + "/Contents/Info.plist")
+        try expectEqual(try BundleDigest.sha256Hex(ofTreeAt: same), reference, "a copy differs")
+        let changes: [(String, (String) throws -> Void)] = [
+            ("contents", { try Data("Tool".utf8).write(to: URL(fileURLWithPath: $0 + "/Contents/Info.plist")) }),
+            ("name", { try fm.moveItem(atPath: $0 + "/Contents/Info.plist", toPath: $0 + "/Contents/info2.plist") }),
+            ("extra file", { try Data().write(to: URL(fileURLWithPath: $0 + "/Contents/New")) }),
+            ("missing folder", { try fm.removeItem(atPath: $0 + "/Contents/Empty") }),
+            ("not runnable", { chmod($0 + "/Contents/MacOS/Tool", 0o644) }),
+            ("link", { try fm.removeItem(atPath: $0 + "/Contents/Link"); try fm.createSymbolicLink(atPath: $0 + "/Contents/Link", withDestinationPath: "Info.plist") }),
+        ]
+        for (index, change) in changes.enumerated() {
+            let app = try make("c\(index)")
+            try change.1(app)
+            try expect(try BundleDigest.sha256Hex(ofTreeAt: app) != reference, "\(change.0) not noticed")
+        }
+        // Something that is neither a file, a folder nor a link, or can't be read, is never skipped.
+        let odd = try make("odd")
+        guard mkfifo(odd + "/Contents/Pipe", 0o600) == 0 else { throw CheckFailure(description: "mkfifo") }
+        do { _ = try BundleDigest.sha256Hex(ofTreeAt: odd); throw CheckFailure(description: "digested a pipe") } catch is InstallRefusal {}
+        if geteuid() != 0 {
+            let locked = try make("locked")
+            chmod(locked + "/Contents/Empty", 0)
+            defer { chmod(locked + "/Contents/Empty", 0o700) }
+            do { _ = try BundleDigest.sha256Hex(ofTreeAt: locked); throw CheckFailure(description: "skipped an unreadable folder") } catch is InstallRefusal {}
+        }
     }
 }
 

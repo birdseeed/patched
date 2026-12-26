@@ -53,8 +53,8 @@ Create a local release archive, checksum and signature with:
 
 ```sh
 /bin/bash scripts/release.sh
-(cd dist && shasum -a 256 -c Patched-0.6.7.zip.sha256)
-(cd dist && shasum -a 256 -c Patched-0.6.7.dmg.sha256)
+(cd dist && shasum -a 256 -c Patched-0.7.0.zip.sha256)
+(cd dist && shasum -a 256 -c Patched-0.7.0.dmg.sha256)
 ```
 
 This produces `dist/Patched-<version>.zip`, `.zip.sha256` and `.zip.sig`, and a
@@ -198,10 +198,10 @@ example `0.6.5`.
 
 1. **Bump the version.** Set `VERSION` to `X` and update the version in the
    `dist/Patched-X.*` paths in this README. Commit on a `release/X` branch.
-2. **Sign the catalogue, if it changed.** If `catalogue/catalogue.json` or
-   `catalogue/security-fixes.json` changed since the last release, bump that
+2. **Sign the catalogue, if it changed.** If `catalogue/catalogue.json`,
+   `catalogue/security-fixes.json` or `catalogue/github-apps.json` changed since the last release, bump that
    file's `serial` (and `expires` if it is close), then run
-   `/bin/bash scripts/sign-catalogue.sh` (it signs both) and commit each file
+   `/bin/bash scripts/sign-catalogue.sh` (it signs all three) and commit each file
    with its `.sig`. Patched never accepts a lower serial.
 3. **Verify.** Run `./scripts/verify.sh` and get it green. Run it on its own, not
    alongside another verify: parallel runs cause false Vision failures.
@@ -212,6 +212,15 @@ example `0.6.5`.
    RELEASE_TEAM_ID=Y9352JY7U8 NOTARY_PROFILE=patched-notary \
    /bin/bash scripts/release.sh
    ```
+
+   It stops if this Mac's Xcode isn't the one in `packaging/xcode-version.txt`,
+   which tells people which Xcode rebuilds the release. Update that file, commit
+   it and run again.
+
+   Add `INSTALLER_IDENTITY="Developer ID Installer: Andrew Bridson (Y9352JY7U8)"`
+   to also build the `.pkg` for organisations. It needs that certificate, which
+   is separate from Developer ID Application; without it the release has no
+   `.pkg` and `docs/organisations/README.md` still works with the disk image.
 
    This writes `dist/Patched-X.zip`, `.zip.sha256`, `.zip.sig`, `.dmg` and
    `.dmg.sha256`. Check them with `shasum -a 256 -c` as shown above.
@@ -237,30 +246,37 @@ example `0.6.5`.
    `scripts/check-release-version.sh vX <public clone>`: it fails unless this
    repository's `VERSION`, the public clone's `VERSION`, its `Release X:`
    commit and the five `dist` assets all match `vX`. Do not create the release
-   until it passes. Then create `vX` on `birdseeed/patched` with all five `dist`
-   assets and the release notes, and mark it as latest. The notes' Update
+   until it passes. Then check that the files can be rebuilt from the public
+   source, before anyone can download them:
+   `/bin/bash <public clone>/scripts/check-release.sh --assets dist --source <public clone> X`.
+   It must end in `MATCH`. If it doesn't, don't publish: something in the build
+   isn't in the public source. Then create `vX` on `birdseeed/patched` with all five `dist`
+   assets (and the `.pkg` with its `.sha256`, if built) and the release notes, and mark it as latest. The notes' Update
    section starts "Patched will offer this update in its menu." with no
    version qualifier: everyone is on a self-updating version (Andy,
    8 December 2026), so never write "If you're on 0.1.3 or later" or any
    other reference to older versions.
 9. **Homebrew.** In `birdseeed/homebrew-patched`, set `version` and `sha256`
    (of the `.dmg`) in `Casks/patched.rb`, then commit and push.
-10. **Update patched.im.** First switch on the website's self-hosted GitHub
-   Actions runner, which powers itself off when idle, so the PR's checks don't
-   sit queued: start it from Andy's Mac with the command in the website
-   repository's `AGENTS.md`, then confirm the checks start on the PR.
-   The site source is the private website repository. Follow the
+10. **Update patched.im.** The site source is the private website repository. Follow the
    "Releasing a new Patched version" steps in its `AGENTS.md`: version, release
    notes, features copy, download URL in `worker/index.mjs`, disk image size and
    sitemap dates. Update the roadmap page (`/roadmap`) every release (Andy,
    13 December 2026): move anything this release ships off it and onto
    `/releases`, and bring the rest up to date. Run `npm test` and `python3 -m unittest scripts.test_closure`,
-   then open a PR to `main`. Merging it deploys through Cloudflare Workers Builds
+   then open a PR to `main` and wait for its checks, which run on
+   GitHub-hosted runners (the self-hosted runner VM was retired on
+   21 December 2026, so there is nothing to switch on). Merging it deploys through Cloudflare Workers Builds
    (`patched-im-website`). After the deploy, run `npm run indexnow`.
 11. **Check it is live:**
     - `https://github.com/birdseeed/patched/releases/latest` points at `vX`.
-    - The raw `catalogue/catalogue.json`, `catalogue/security-fixes.json` and
-      their `.sig` files on the public `main` match the signed copies.
+    - The "Check release against source" workflow on `birdseeed/patched` is green
+      for `vX`. It starts by itself when the release is published. If GitHub had
+      no Mac free it says cancelled, and tries again every six hours. If GitHub
+      doesn't have the Xcode in `packaging/xcode-version.txt` yet, the files
+      differ; it passes once GitHub adds that Xcode.
+    - The raw `catalogue/catalogue.json`, `catalogue/security-fixes.json`,
+      `catalogue/github-apps.json` and their `.sig` files on the public `main` match the signed copies.
     - `brew info --cask birdseeed/patched/patched` shows `X`.
     - `https://patched.im` shows `X`, and `https://patched.im/download` redirects
       to the `vX` disk image and returns 200.
@@ -269,6 +285,11 @@ example `0.6.5`.
     words, and a link to `https://patched.im/releases`. Same rule as the
     release notes: no references to older versions. If the release changes
     what Patched is or does, update the page's tagline and About too.
+13. **Check everything else that's public** (Andy, 26 December 2026: every
+    release). News on patched.im, the privacy page, the business and comparison
+    pages, the screenshots, and the GitHub repository's description and README
+    can all go out of date. Step 5d in the website's `AGENTS.md` has the list.
+    Prepare these changes with step 10, so they go live together.
 
 ## Flagging a security fix
 
@@ -292,3 +313,23 @@ is confirmed (the developer's security notes or a CVE), not on a hunch.
 Never add a `security` or similar key to `catalogue/catalogue.json`: its
 decoder refuses unknown keys, so every released copy of Patched would reject
 the whole catalogue.
+
+## Adding an app released on GitHub
+
+`catalogue/github-apps.json` lists apps whose updates are GitHub releases. No
+release of Patched is needed to add one.
+
+1. Download the latest release in the staging VM and check it: the bundle ID,
+   that it is notarised, that it carries the same Team ID as earlier releases,
+   and that `CFBundleShortVersionString` equals the release tag (without its
+   "v"). An app that pins a Sparkle key needs its feed in `catalogue.json`
+   instead: an unsigned GitHub download is refused.
+2. Add `bundleID`, `repository` (`owner/name`) and a `note`. If the repository
+   releases more than one product, add `assetPrefix`, the start of the right
+   file's name.
+3. Bump `serial`, sign, verify, merge, then copy `catalogue/github-apps.json`
+   and its `.sig` to the public repository's `main`. Copies of Patched pick it
+   up within a day.
+
+A GitHub source must never go in `catalogue/catalogue.json`: released copies of
+Patched that do not know the kind would reject the whole catalogue.

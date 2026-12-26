@@ -82,7 +82,7 @@ public struct HistoryRun: Codable, Equatable, Sendable, Identifiable {
         case .upToDate:
             let checked = appsChecked == 1 ? String(localized: "Checked 1 app, all up to date")
                                            : String(localized: "Checked \(appsChecked) apps, all up to date")
-            return note.map { checked + ", " + $0 } ?? checked
+            return note.map { checked + SummaryPunctuation.comma + $0 } ?? checked
         default:
             var parts: [String] = []
             let updated = count(.updated)
@@ -110,7 +110,7 @@ public struct HistoryRun: Codable, Equatable, Sendable, Identifiable {
                                            : String(localized: "\(updatesFound) updates found, none installed automatically")]
             }
             if let note { parts.append(note) }
-            return parts.joined(separator: ", ")
+            return parts.joined(separator: SummaryPunctuation.comma)
         }
     }
 

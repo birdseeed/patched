@@ -78,14 +78,19 @@ public struct UserCatalogue: Sendable, Equatable {
 
     private static func decodeSource(_ raw: Any, place: String) throws -> UpdateSource {
         guard let source = raw as? [String: Any] else { throw CatalogueError(message: "\(place): \"source\" must be an object") }
-        try reject(unknownKeysIn: source, allowed: ["sparkle", "electron", "homebrewCask"], where: "\(place).source")
+        try reject(unknownKeysIn: source, allowed: ["sparkle", "electron", "homebrewCask", "github"], where: "\(place).source")
         guard source.count == 1, let (kind, value) = source.first, let text = value as? String, !text.isEmpty else {
-            throw CatalogueError(message: "\(place).source: give exactly one of sparkle, electron, homebrewCask as a string")
+            throw CatalogueError(message: "\(place).source: give exactly one of sparkle, electron, homebrewCask, github as a string")
         }
         switch kind {
         case "homebrewCask":
             guard HomebrewResolver.isValidToken(text) else { throw CatalogueError(message: "\(place).source: invalid cask token \"\(text)\"") }
             return .homebrewCask(token: text)
+        case "github":
+            guard let repository = GitHubRepository(text) else {
+                throw CatalogueError(message: "\(place).source: \"\(text)\" is not a GitHub repository, written owner/name")
+            }
+            return .githubRelease(repository: repository)
         default:
             guard let url = URL(string: text), url.host?.isEmpty == false, url.scheme != nil else {
                 throw CatalogueError(message: "\(place).source: \"\(text)\" is not a URL")

@@ -127,6 +127,10 @@ public struct NativeFirstRunView: View {
     public var selfBoxIsOn: Bool { settings.selfUpdatesEnabled }
     public var selfBoxIsEnabled: Bool { settings.canChangeSelfUpdates }
     public func setSelfBox(_ on: Bool) { settings.setSelfUpdatesEnabled(on) }
+    /// Under the box: what it does, or who installs Patched when that isn't the user.
+    public var selfBoxDetailText: String {
+        settings.organisationInstall ? AutomaticUpdateSettings.organisationInstallText : AutomaticUpdateSettings.selfUpdatesDetailText
+    }
     /// Says where to change the time only when it can be changed.
     public var captionText: String {
         settings.timeLocked
@@ -150,9 +154,9 @@ public struct NativeFirstRunView: View {
             .toggleStyle(.checkbox)
             .disabled(!selfBoxIsEnabled)
             .accessibilityLabel("Also update Patched itself")
-            .accessibilityHint(Text(verbatim: AutomaticUpdateSettings.selfUpdatesDetailText))
+            .accessibilityHint(Text(verbatim: selfBoxDetailText))
             .padding(.top, 8)
-            Text(verbatim: AutomaticUpdateSettings.selfUpdatesDetailText).font(.callout).foregroundStyle(.secondary)
+            Text(verbatim: selfBoxDetailText).font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if settings.enabledLocked || settings.timeLocked || settings.selfUpdatesLocked {
                 Text(verbatim: AutomaticUpdateSettings.lockedNote).font(.callout).foregroundStyle(.secondary)

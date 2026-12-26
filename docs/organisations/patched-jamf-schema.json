@@ -1,0 +1,137 @@
+{
+  "title": "Patched (im.patched.app)",
+  "description": "Settings for Patched, the Mac app updater from patched.im. Anything set here is locked for the people using the Mac.",
+  "__preferencedomain": "im.patched.app",
+  "type": "object",
+  "properties": {
+    "AutomaticUpdatesEnabled": {
+      "title": "Install updates automatically",
+      "description": "On: Patched installs app updates once a day at the time below. Off: it only lists them.",
+      "type": "boolean",
+      "default": true,
+      "property_order": 5
+    },
+    "AutomaticUpdatesTime": {
+      "title": "Time of the daily run",
+      "description": "24-hour time as HH:mm, for example 12:30. Patched runs at that time, or within 6 hours if the Mac was asleep.",
+      "type": "string",
+      "default": "12:30",
+      "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$",
+      "property_order": 10
+    },
+    "AutomaticSelfUpdatesEnabled": {
+      "title": "Also update Patched itself",
+      "description": "Has no effect on a copy that people using the Mac cannot replace: there, you install new versions of Patched.",
+      "type": "boolean",
+      "default": true,
+      "property_order": 15
+    },
+    "AppUpdateWaitDays": {
+      "title": "Days to wait before installing a new version",
+      "description": "0 to 30. Use a different number for each group of Macs to roll updates out in stages. Security fixes do not wait.",
+      "type": "integer",
+      "default": 3,
+      "minimum": 0,
+      "maximum": 30,
+      "property_order": 20
+    },
+    "OpenAppDeferrals": {
+      "title": "Times an open app's update can be put off",
+      "description": "0 to 10. After that, Patched counts down, quits the app and updates it. 0: open apps are skipped.",
+      "type": "integer",
+      "default": 3,
+      "minimum": 0,
+      "maximum": 10,
+      "property_order": 25
+    },
+    "OpenAppCountdownMinutes": {
+      "title": "Minutes of warning before an open app quits",
+      "description": "1 to 60.",
+      "type": "integer",
+      "default": 10,
+      "minimum": 1,
+      "maximum": 60,
+      "property_order": 30
+    },
+    "AdminHelperEnabled": {
+      "title": "Update apps owned by the system",
+      "description": "On: Patched's admin helper updates apps your organisation installed, with no password. Approve it with the permissions profile.",
+      "type": "boolean",
+      "default": true,
+      "property_order": 35
+    },
+    "HomebrewRecords": {
+      "title": "Keep Homebrew's records up to date",
+      "description": "On: after updating an app that was installed with Homebrew, Patched tells Homebrew.",
+      "type": "boolean",
+      "default": true,
+      "property_order": 40
+    },
+    "HomebrewPackages": {
+      "title": "Show updates for command-line packages",
+      "description": "Homebrew supplies these, and Patched can't check them for a developer's signature. They are never updated automatically.",
+      "type": "boolean",
+      "default": false,
+      "property_order": 45
+    },
+    "setupCompleted": {
+      "title": "Skip first-run setup",
+      "description": "On: people do not see Patched's setup steps when it first opens.",
+      "type": "boolean",
+      "default": true,
+      "property_order": 50
+    },
+    "SelfServiceCatalogue": {
+      "title": "Self Service apps",
+      "description": "Apps people can install for themselves from Patched, at most 500. Give either a Sparkle feed or a Homebrew cask, not both.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "title": "App",
+        "required": [
+          "Name",
+          "TeamID"
+        ],
+        "properties": {
+          "Name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "TeamID": {
+            "title": "Apple Team ID",
+            "description": "The developer's ten-character Team ID. The download must be signed by it.",
+            "type": "string",
+            "pattern": "^[A-Z0-9]{10}$"
+          },
+          "BundleID": {
+            "title": "Bundle ID",
+            "description": "Recommended for every app.",
+            "type": "string"
+          },
+          "HomebrewCask": {
+            "title": "Homebrew cask",
+            "type": "string"
+          },
+          "SparkleFeedURL": {
+            "title": "Sparkle feed (https)",
+            "type": "string"
+          },
+          "Description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "Category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "NeedsAdmin": {
+            "title": "Needs admin rights",
+            "description": "Shows the app greyed out and never installs it.",
+            "type": "boolean"
+          }
+        }
+      },
+      "property_order": 55
+    }
+  }
+}

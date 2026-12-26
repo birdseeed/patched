@@ -9,6 +9,16 @@ public protocol CodeVerifying: Sendable {
     func verifySignature(ofBundleAt path: String, teamID: String) throws
     /// Gatekeeper must accept the bundle for execution as notarised Developer ID software.
     func assessGatekeeper(ofBundleAt path: String) throws
+    /// The same strict validation for a Mac App Store copy, which Apple signs with its own certificate: that
+    /// certificate, this bundle ID, and the developer's Team ID in the signature.
+    func verifyAppStoreSignature(ofBundleAt path: String, bundleID: String, teamID: String) throws
+}
+
+extension CodeVerifying {
+    /// Fails closed: a verifier that knows nothing about App Store apps never accepts one.
+    public func verifyAppStoreSignature(ofBundleAt path: String, bundleID: String, teamID: String) throws {
+        throw InstallRefusal.signatureInvalid("App Store signatures are not checked here")
+    }
 }
 
 public enum TeamIdentifier {
@@ -30,7 +40,15 @@ public struct SystemCodeVerifier: CodeVerifying {
     public init(enforceRevocation: Bool = true) { self.enforceRevocation = enforceRevocation }
 
     public func verifySignature(ofBundleAt path: String, teamID: String) throws {
-        let requirementText = try TeamIdentifier.requirement(for: teamID)
+        try verify(path, requirementText: try TeamIdentifier.requirement(for: teamID), teamID: teamID)
+    }
+
+    public func verifyAppStoreSignature(ofBundleAt path: String, bundleID: String, teamID: String) throws {
+        try verify(path, requirementText: try AppStoreSignature.requirement(bundleID: bundleID), teamID: teamID)
+    }
+
+    private func verify(_ path: String, requirementText: String, teamID: String) throws {
+        guard TeamIdentifier.isValid(teamID) else { throw InstallRefusal.cannotPinIdentity("Team ID \"\(teamID)\" is not a valid Apple Team ID") }
         var code: SecStaticCode?
         let created = SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &code)
         guard created == errSecSuccess, let code else {

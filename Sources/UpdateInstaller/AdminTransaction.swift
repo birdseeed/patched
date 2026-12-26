@@ -194,7 +194,8 @@ extension SwapEngine {
                     throw InstallRefusal.recoveryAmbiguous("journal \(journal.id): \(why). Nothing was deleted. " + manualRestoreAdvice(journal))
                 }
             }
-            if (journal.newShortVersion != journal.oldShortVersion || journal.newBuild != journal.oldBuild),
+            // An App Store copy and its replacement can share a version; their signatures tell them apart.
+            if (journal.fromAppStore == true || journal.newShortVersion != journal.oldShortVersion || journal.newBuild != journal.oldBuild),
                (try? verifyInstalled(journal)) != nil {
                 let result = try privilegedFinish(&journal)
                 guard result.outcome == .installedVerified else { throw result.refusal ?? InstallRefusal.unresolved(journal.id) }

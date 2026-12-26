@@ -13,6 +13,8 @@ enum PatchedEntry {
     @MainActor private static var installerLocations: InstallerLocations?
 
     @MainActor static func main() {
+        // Before any text is looked up: the unchecked Chinese translation shows only when the user asked for it.
+        InterfaceLanguage.apply()
         // First, before any state is touched: a losing second copy must not run migration, clean up work
         // folders or show the migration notice. A self-update relaunch waits for the old copy (see admit).
         enforceSingleInstance(previous: SelfRelaunch.pidToAwait(in: CommandLine.arguments))
@@ -24,12 +26,12 @@ enum PatchedEntry {
             let locations = try InstallerLocations.standard()
             installerLocations = locations
             if let notice = locations.migrationNotice {
-                showStateAlert("Patched updater state", detail: notice)
+                showStateAlert(String(localized: "Patched updater state"), detail: notice)
             }
         }
         catch {
             FileHandle.standardError.write(Data(("Patched could not prepare its local state: \(error)\n").utf8))
-            showStateAlert("Patched could not prepare its local state", detail: String(describing: error))
+            showStateAlert(String(localized: "Patched could not prepare its local state"), detail: String(describing: error))
             exit(1)
         }
         PatchedApp.main()
@@ -70,7 +72,8 @@ enum PatchedEntry {
                 exit(0)
             }
             // No finished-launching copy to hand over to (a `swift run` build, or one still starting up).
-            showStateAlert("Patched is already running", detail: "Another copy of Patched is running. Quit it, then open Patched again.")
+            showStateAlert(String(localized: "Patched is already running"),
+                           detail: String(localized: "Another copy of Patched is running. Quit it, then open Patched again."))
             exit(0)
         }
     }
@@ -80,7 +83,7 @@ enum PatchedEntry {
         alert.messageText = message
         alert.informativeText = detail
         alert.alertStyle = .warning
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: String(localized: "OK"))
         NSApplication.shared.activate(ignoringOtherApps: true)
         alert.runModal()
     }

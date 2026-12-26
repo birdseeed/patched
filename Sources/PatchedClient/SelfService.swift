@@ -352,9 +352,7 @@ public struct SelfServiceRow: Identifiable, Equatable, Sendable {
 
     /// "Example: installed 2.0 (200) in /Users/me/Applications", in the Updates result style.
     @_spi(Testing) nonisolated public static func reportText(name: String, _ report: FreshInstallReport) -> String {
-        OutcomeText.line(name: name, status: "installed_new", from: nil, to: report.version, backupFolder: report.folder,
-                         reason: report.leftovers.isEmpty ? nil : "cleanup_incomplete",
-                         detail: report.leftovers.isEmpty ? nil : "could not remove (use Recover): " + report.leftovers.joined(separator: ", "))
+        PlainOutcomeText.installed(name: name, version: report.version, folder: report.folder, leftovers: report.leftovers)
     }
 
     @_spi(Testing) nonisolated public static func refusalText(name: String, _ refusal: InstallRefusal) -> String {

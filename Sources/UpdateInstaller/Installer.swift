@@ -35,7 +35,10 @@ final class ProgressThrottle: @unchecked Sendable {
 }
 
 public struct InstallReport: Sendable, Equatable {
-    public enum Status: String, Sendable { case installed, dryRunPassed = "dry_run_passed", rolledBack = "rolled_back" }
+    public enum Status: String, Sendable { case installed, dryRunPassed = "dry_run_passed", rolledBack = "rolled_back"
+        /// A Mac App Store copy was replaced by its developer's own version.
+        case movedFromAppStore = "moved_from_app_store"
+    }
     public let status: Status
     public let bundleID: String
     public let path: String
@@ -124,6 +127,8 @@ public struct UpdateInstaller: Sendable {
     /// The Self Service destination (~/Applications). Nil means the real one, resolved only when a fresh-install
     /// journal is recovered; checks pass a temporary folder.
     let selfServiceRoot: String?
+    /// Keeps Homebrew's record right for an app Homebrew installed. Nil: Homebrew is never run.
+    let homebrew: HomebrewService?
 
     public init(locations: InstallerLocations,
                 downloader: any ArtifactDownloading = URLSessionArtifactDownloader(),
@@ -138,7 +143,9 @@ public struct UpdateInstaller: Sendable {
                 diskImageDetacher: @escaping @Sendable (String) -> Bool = { Unpacker.detachDiskImage(at: $0) },
                 adminPath: AdminUpdatePath? = nil,
                 installerRunning: @escaping @Sendable () -> Bool = { InstallerActivity.isRunning() },
-                selfServiceRoot: String? = nil) {
+                selfServiceRoot: String? = nil,
+                homebrew: HomebrewService? = nil) {
+        self.homebrew = homebrew
         self.locations = locations; self.downloader = downloader; self.verifier = verifier
         self.runningApps = runningApps; self.uid = uid; self.teamIDReader = teamIDReader
         self.hooks = hooks; self.quitTimeout = quitTimeout
@@ -369,6 +376,7 @@ public struct UpdateInstaller: Sendable {
         default:
             throw InstallRefusal.unsupportedFormat(format.rawValue)
         }
+        Unpacker.removeFinderData(in: staged)
         return try verifyStaged(staged, target: target, offer: offer)
     }
 
@@ -737,12 +745,17 @@ public struct UpdateInstaller: Sendable {
             journal.newIdentity = FileSafety.directoryIdentity(journal.stagedBundlePath)
             journal.newShortVersion = staged.shortVersion
             journal.newBuild = staged.build
+            // While the app is still open and the verified download is still here: what Homebrew will need to be told.
+            let homebrewPlan = await homebrew?.plan(appAt: target.path, newShort: staged.shortVersion, newBuild: staged.build,
+                                                    artifact: artifact)
+            try Task.checkCancellation()
             // The download is no longer needed once staged; free the space before the swap.
             try FileSafety.removeTree(journal.downloadDir!, within: locations.downloads)
             // The commit point. A cancellation that arrives from here on is not acted on: the quit, the swap and
             // the checks after it run in their own task, so they finish (or roll back) as they would uncancelled.
             progress?(.installing)
-            let (after, outcome) = await commitOutsideCancellation(journal, target: target, staged: staged, quit: options.quitIfRunning)
+            let (after, outcome) = await commitOutsideCancellation(journal, target: target, staged: staged, quit: options.quitIfRunning,
+                                                                   homebrewPlan: homebrewPlan)
             journal = after
             return try outcome.get()
         }
@@ -750,11 +763,12 @@ public struct UpdateInstaller: Sendable {
 
     /// Runs `commitAndRelaunch` in a task of its own, which a cancellation of the caller does not reach.
     private func commitOutsideCancellation(_ journal: TransactionJournal, target: InstallTarget, staged: BundleFacts,
-                                           quit: Bool) async -> (TransactionJournal, Result<InstallReport, Error>) {
+                                           quit: Bool, homebrewPlan: HomebrewRecordPlan?) async -> (TransactionJournal, Result<InstallReport, Error>) {
         await Task {
             var journal = journal
             let result: Result<InstallReport, Error>
-            do { result = .success(try await commitAndRelaunch(&journal, target: target, staged: staged, status: .installed, quit: quit)) }
+            do { result = .success(try await commitAndRelaunch(&journal, target: target, staged: staged, status: .installed, quit: quit,
+                                                               homebrewPlan: homebrewPlan)) }
             catch { result = .failure(error) }
             return (journal, result)
         }.value
@@ -801,7 +815,7 @@ public struct UpdateInstaller: Sendable {
     /// Quits the app if allowed, commits, and relaunches only after a verified terminal outcome. An
     /// unresolved transaction leaves the app stopped and says to run `recover`.
     func commitAndRelaunch(_ journal: inout TransactionJournal, target: InstallTarget, staged: BundleFacts,
-                           status: InstallReport.Status, quit: Bool) async throws -> InstallReport {
+                           status: InstallReport.Status, quit: Bool, homebrewPlan: HomebrewRecordPlan? = nil) async throws -> InstallReport {
         let nested = NestedQuits()
         let wasRunning = try await ensureNotRunning(target, quit: quit, nested: nested, journal: journal,
                                                     detectSelfInstall: status == .installed)
@@ -836,12 +850,14 @@ public struct UpdateInstaller: Sendable {
         }
         switch result.outcome {
         case .installedVerified:
+            // Before the app is reopened: Homebrew may need to put its own copy of this version in place.
+            let note = try await recordWithHomebrew(homebrewPlan, target: target, installed: staged)
             if wasRunning { await runningApps.relaunch(path: target.path) }
             await relaunchNested(nested.paths, bundle: target.path)
             return InstallReport(status: status, bundleID: target.facts.bundleID, path: target.path,
                                  fromVersion: target.versionText,
                                  toVersion: InstallTarget.versionText(staged.shortVersion, staged.build),
-                                 backupFolder: journal.backupDir, relaunched: wasRunning, leftovers: result.leftovers)
+                                 backupFolder: journal.backupDir, relaunched: wasRunning, leftovers: result.leftovers, note: note)
         case .restoredVerified:
             if wasRunning { await runningApps.relaunch(path: target.path) }
             await relaunchNested(nested.paths, bundle: target.path)
@@ -890,6 +906,10 @@ public struct UpdateInstaller: Sendable {
         guard backup.installedByPackage != true else {
             throw InstallRefusal.rollbackUnsupported(
                 "\(target.name) was updated by an installer package, which can install more than the app; reinstall the older version's package to go back")
+        }
+        // Apple signed it, not the developer, and it would leave the App Store thinking it still owns the app.
+        guard !backup.isAppStoreCopy else {
+            throw InstallRefusal.appStoreManaged("the backup of \(target.name) is from the Mac App Store")
         }
         guard backup.bundleID == target.facts.bundleID, backup.teamID == target.teamID else {
             throw InstallRefusal.signatureInvalid("backup metadata is for \(backup.bundleID) / \(backup.teamID)")

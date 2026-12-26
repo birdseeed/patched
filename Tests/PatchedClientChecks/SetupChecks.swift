@@ -103,7 +103,7 @@ private struct FirstRunManaged: ManagedPreferenceReading {
         let orgOff = autoSwitch(managed: [AutomaticUpdateSettings.enabledKey: false])
         try expect(!orgOff.view.selfBoxIsOn && !orgOff.view.selfBoxIsEnabled, "Automatic updates managed off left the box free")
         let text = code(try source("Sources/PatchedClient/NativeFirstRunView.swift"))
-        for token in ["Text(\"Also update Patched itself\")", ".disabled(!selfBoxIsEnabled)", "AutomaticUpdateSettings.selfUpdatesDetailText",
+        for token in ["Text(\"Also update Patched itself\")", ".disabled(!selfBoxIsEnabled)", "AutomaticUpdateSettings.selfUpdatesDetailText", "selfBoxDetailText",
                       "unless you tick the box to update Patched itself, which works on its own"] {
             try expect(text.contains(token), "First-run box wiring absent: \(token)")
         }

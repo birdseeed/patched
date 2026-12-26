@@ -37,6 +37,27 @@ else
     printf 'Reference catalogue absent; private reference checks skipped.\n'
 fi
 
+step "Simplified Chinese translation"
+# The compiler lists every piece of localisable text; its own scratch folder keeps these flags out of other builds.
+# Both folders start empty: a file that isn't recompiled reports no text, so an incremental build would miss most of it.
+rm -rf .build/translation-strings .build/translation-build
+mkdir -p .build/translation-strings
+cap swift build --scratch-path .build/translation-build --product PatchedApp \
+    -Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc "$PWD/.build/translation-strings"
+/usr/bin/plutil -convert json -o .build/zh-Hans.json packaging/zh-Hans.strings
+run node scripts/check-translations.mjs .build/zh-Hans.json .build/translation-strings
+
+run /usr/bin/python3 -I Tests/CompareReleaseChecks.py
+
+step "Organisation kit"
+rm -rf .build/organisation-kit
+mkdir -p .build/organisation-kit
+for profile in docs/organisations/*.mobileconfig; do
+    /usr/bin/plutil -lint "$profile"
+    /usr/bin/plutil -convert json -o ".build/organisation-kit/$(basename "$profile" .mobileconfig).json" "$profile"
+done
+run node scripts/check-organisation-kit.mjs .build/organisation-kit
+
 step "git diff --check"
 git diff --check
 

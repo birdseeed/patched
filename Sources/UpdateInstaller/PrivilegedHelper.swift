@@ -29,7 +29,7 @@ public enum PrivilegedHelperIdentity {
     /// Patched's app and its command line tool: the only clients.
     public static let clientIdentifiers = ["im.patched.app", "im.patched.cli"]
     /// Bumped when the XPC interface changes; a mismatch is "helper unavailable", never a guess.
-    public static let protocolVersion = 1
+    public static let protocolVersion = 2
 
     /// Developer ID Application leaf and Developer ID intermediate (Apple's OIDs), so a Mac App Store or Apple
     /// Development certificate from the same team never matches.
@@ -71,6 +71,11 @@ public enum PrivilegedHelperIdentity {
     func replaceApplication(at target: String, withStagedBundleAt staged: String, reply: @escaping @Sendable (String?) -> Void)
     /// Installs a copy of the flat package at `package` with Apple's `installer`, for the app at `target`.
     func installPackage(at package: String, forApplicationAt target: String, reply: @escaping @Sendable (String?) -> Void)
+    /// Replaces the Mac App Store copy at `target` with its developer's own version, for the few apps on the helper's
+    /// own list (AppStoreSwap.swift).
+    func replaceAppStoreApplication(at target: String, withStagedBundleAt staged: String, reply: @escaping @Sendable (String?) -> Void)
+    /// Undoes the replacement above, straight after it, when the new app failed Patched's checks.
+    func restoreAppStoreApplication(at target: String, toBundleAt staged: String, reply: @escaping @Sendable (String?) -> Void)
 }
 
 /// Rules the helper applies to the paths in a request. Pure, so checks run them without root.
@@ -172,6 +177,8 @@ public enum HelperPolicy {
         case "package_version_mismatch": return .packageVersionMismatch(text)
         case "version_mismatch": return .versionMismatch(text)
         case "busy": return .busy(text)
+        case "app_store_swap_not_offered": return .appStoreSwap(.notOffered, text)
+        case "app_store_swap_older": return .appStoreSwap(.older, text)
         default: return fallback(text)
         }
     }
@@ -268,6 +275,8 @@ public protocol PrivilegedHelperServing: Sendable {
     var isActive: Bool { get }
     func replaceApplication(at target: String, withStagedBundleAt staged: String) async throws
     func installPackage(at package: String, forApplicationAt target: String) async throws
+    func replaceAppStoreApplication(at target: String, withStagedBundleAt staged: String) async throws
+    func restoreAppStoreApplication(at target: String, toBundleAt staged: String) async throws
 }
 
 public final class XPCPrivilegedHelper: PrivilegedHelperServing, @unchecked Sendable {
@@ -307,6 +316,20 @@ public final class XPCPrivilegedHelper: PrivilegedHelperServing, @unchecked Send
             proxy.installPackage(at: package, forApplicationAt: target, reply: done)
         }
         if let reply { throw HelperPolicy.refusal(fromReply: reply) { .installerFailed($0) } }
+    }
+
+    public func replaceAppStoreApplication(at target: String, withStagedBundleAt staged: String) async throws {
+        let reply = try await call(timeout: 30 * 60) { proxy, done in
+            proxy.replaceAppStoreApplication(at: target, withStagedBundleAt: staged, reply: done)
+        }
+        if let reply { throw HelperPolicy.refusal(fromReply: reply) { .privilegedReplaceFailed($0) } }
+    }
+
+    public func restoreAppStoreApplication(at target: String, toBundleAt staged: String) async throws {
+        let reply = try await call(timeout: 30 * 60) { proxy, done in
+            proxy.restoreAppStoreApplication(at: target, toBundleAt: staged, reply: done)
+        }
+        if let reply { throw HelperPolicy.refusal(fromReply: reply) { .privilegedReplaceFailed($0) } }
     }
 
     /// One connection per request: checks the helper's signature, its protocol version, then sends the request.

@@ -1,7 +1,7 @@
 import SwiftUI
 
 public enum ShellDestination: String, CaseIterable, Hashable, Sendable {
-    case updates, available, applications, history, support
+    case updates, available, applications, packages, history, support
 }
 
 /// Main-actor display selection only. Callbacks convey no operational authority.
@@ -10,21 +10,29 @@ public enum ShellDestination: String, CaseIterable, Hashable, Sendable {
     /// Whether the Available (Self Service) destination is listed. Display only: the owner sets it from whether an
     /// organisation catalogue is managed on this Mac; with none, the sidebar is exactly Updates, Applications and History.
     @Published public private(set) var availableShown = false
+    /// Whether Homebrew's command-line packages are listed. Display only: the owner sets it from the user's setting.
+    @Published public private(set) var packagesShown = false
     private let onSelection: (ShellDestination) -> Void
 
     public init(destination: ShellDestination, onSelection: @escaping (ShellDestination) -> Void = { _ in }) {
-        // Available is listed only once the owner says so, so a new navigation never starts on it.
-        self.destination = destination == .available ? .updates : destination
+        // These two are listed only once the owner says so, so a new navigation never starts on one.
+        self.destination = destination == .available || destination == .packages ? .updates : destination
         self.onSelection = onSelection
     }
     public var mainDestinations: [ShellDestination] {
-        availableShown ? [.updates, .available, .applications, .history] : [.updates, .applications, .history]
+        [.updates] + (availableShown ? [.available] : []) + [.applications] + (packagesShown ? [.packages] : []) + [.history]
     }
     /// Lists or hides Available. Hiding it while it is selected returns to Updates.
     public func setAvailableShown(_ shown: Bool) {
         guard availableShown != shown else { return }
         availableShown = shown
         if !shown && destination == .available { select(.updates) }
+    }
+    /// Lists or hides Homebrew's packages. Hiding them while they are selected returns to Updates.
+    public func setPackagesShown(_ shown: Bool) {
+        guard packagesShown != shown else { return }
+        packagesShown = shown
+        if !shown && destination == .packages { select(.updates) }
     }
     public var lowerDestinations: [ShellDestination] { [.support] }
     /// Declared traversal, not evidence of native focus or VoiceOver routing.
@@ -36,14 +44,15 @@ public enum ShellDestination: String, CaseIterable, Hashable, Sendable {
         case .updates: return String(localized: "Updates")
         case .available: return String(localized: "Available")
         case .applications: return String(localized: "Applications")
+        case .packages: return String(localized: "Homebrew")
         case .history: return String(localized: "History")
         case .support: return String(localized: "Help & Support")
         }
     }
     @discardableResult public func select(_ destination: ShellDestination) -> Bool {
         guard self.destination != destination else { return false }
-        // Available exists only while it is listed; a stray route cannot reach it otherwise.
-        guard destination != .available || availableShown else { return false }
+        // These two exist only while they are listed; a stray route cannot reach them otherwise.
+        guard destination != .available || availableShown, destination != .packages || packagesShown else { return false }
         self.destination = destination
         onSelection(destination)
         return true

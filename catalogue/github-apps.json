@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "serial": 1,
+  "expires": "2027-06-30T00:00:00Z",
+  "apps": [
+    {
+      "bundleID": "com.jamf.complianceeditor",
+      "note": "Jamf Compliance Editor: a notarised installer package signed by JAMF Software (483DWKW443)",
+      "repository": "Jamf-Concepts/jamf-compliance-editor"
+    },
+    {
+      "bundleID": "com.jamf.ce.printermanager",
+      "note": "Jamf Printer Manager: a zip holding the app, signed by JAMF Software (483DWKW443)",
+      "repository": "jamf/jamf-printer-manager"
+    }
+  ]
+}

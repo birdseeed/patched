@@ -107,6 +107,7 @@ public struct ShellView: View {
         case .updates: return "arrow.down.circle"
         case .available: return "plus.app"
         case .applications: return "square.grid.2x2"
+        case .packages: return "terminal"
         case .history: return "clock.arrow.circlepath"
         case .support: return "questionmark.circle"
         }
@@ -126,7 +127,8 @@ private struct ShellSidebarRow: View {
             Label {
                 Text(title).foregroundColor(isSelected ? .white : .primary)
             } icon: {
-                Image(systemName: symbol).foregroundColor(isSelected ? .white : BrandAccent.color)
+                // One width for every icon, so a wider one (Homebrew's) doesn't push its title out of line.
+                Image(systemName: symbol).foregroundColor(isSelected ? .white : BrandAccent.color).frame(width: 13)
             }
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .padding(.horizontal, 8)

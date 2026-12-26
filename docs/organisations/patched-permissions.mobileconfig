@@ -1,0 +1,142 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>PayloadIdentifier</key>
+	<string>im.patched.profile.permissions</string>
+	<key>PayloadUUID</key>
+	<string>6BFB6D11-E51E-5E3E-AC28-4D557A61E3BB</string>
+	<key>PayloadDisplayName</key>
+	<string>Patched: permissions</string>
+	<key>PayloadDescription</key>
+	<string>Lets Patched open at login, update other apps and show notifications without asking anyone.</string>
+	<key>PayloadOrganization</key>
+	<string>Your organisation</string>
+	<key>PayloadScope</key>
+	<string>System</string>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.servicemanagement</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>im.patched.profile.permissions.background</string>
+			<key>PayloadUUID</key>
+			<string>61AF703E-2F29-5CCF-A1EF-B51C79BE3AC9</string>
+			<key>PayloadDisplayName</key>
+			<string>Patched admin helper</string>
+			<key>Rules</key>
+			<array>
+				<dict>
+					<key>RuleType</key>
+					<string>TeamIdentifier</string>
+					<key>RuleValue</key>
+					<string>Y9352JY7U8</string>
+					<key>Comment</key>
+					<string>Patched and its admin helper</string>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.TCC.configuration-profile-policy</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>im.patched.profile.permissions.app-management</string>
+			<key>PayloadUUID</key>
+			<string>58CED0FE-051A-592D-82A4-119AEC086BD7</string>
+			<key>PayloadDisplayName</key>
+			<string>Patched may update other apps</string>
+			<key>Services</key>
+			<dict>
+				<key>SystemPolicyAppBundles</key>
+				<array>
+					<dict>
+						<key>Identifier</key>
+						<string>im.patched.app</string>
+						<key>IdentifierType</key>
+						<string>bundleID</string>
+						<key>CodeRequirement</key>
+						<string>identifier "im.patched.app" and anchor apple generic and certificate leaf[subject.OU] = "Y9352JY7U8" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists</string>
+						<key>StaticCode</key>
+						<false/>
+						<key>Authorization</key>
+						<string>Allow</string>
+					</dict>
+					<dict>
+						<key>Identifier</key>
+						<string>/Applications/Patched.app/Contents/MacOS/PatchedHelper</string>
+						<key>IdentifierType</key>
+						<string>path</string>
+						<key>CodeRequirement</key>
+						<string>identifier "im.patched.helper" and anchor apple generic and certificate leaf[subject.OU] = "Y9352JY7U8" and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists</string>
+						<key>StaticCode</key>
+						<false/>
+						<key>Authorization</key>
+						<string>Allow</string>
+					</dict>
+				</array>
+			</dict>
+		</dict>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.notificationsettings</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>im.patched.profile.permissions.notifications</string>
+			<key>PayloadUUID</key>
+			<string>78952AE5-3662-53B6-85C0-E140A730EB48</string>
+			<key>PayloadDisplayName</key>
+			<string>Patched notifications</string>
+			<key>NotificationSettings</key>
+			<array>
+				<dict>
+					<key>BundleIdentifier</key>
+					<string>im.patched.app</string>
+					<key>NotificationsEnabled</key>
+					<true/>
+					<key>AlertType</key>
+					<integer>1</integer>
+					<key>ShowInNotificationCenter</key>
+					<true/>
+					<key>ShowInLockScreen</key>
+					<false/>
+					<key>BadgesEnabled</key>
+					<false/>
+					<key>SoundsEnabled</key>
+					<false/>
+				</dict>
+			</array>
+		</dict>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.loginitems.managed</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>im.patched.profile.permissions.login</string>
+			<key>PayloadUUID</key>
+			<string>A4F43782-31B5-5A8A-BCB1-DF3A665F244B</string>
+			<key>PayloadDisplayName</key>
+			<string>Open Patched at login</string>
+			<key>AutoLaunchedApplicationDictionary-managed</key>
+			<array>
+				<dict>
+					<key>Path</key>
+					<string>/Applications/Patched.app</string>
+					<key>Hide</key>
+					<false/>
+				</dict>
+			</array>
+		</dict>
+	</array>
+</dict>
+</plist>

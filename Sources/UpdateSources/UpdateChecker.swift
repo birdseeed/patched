@@ -45,10 +45,13 @@ public struct AppCheckOutcome: Sendable, Equatable {
     /// The App Store listing found for this app when no source was kept (an iPhone/iPad listing whose version was not
     /// compared), so a click can still open that listing. nil otherwise.
     public let appStoreTrackID: Int?
+    /// The Homebrew cask this app was installed with, from Homebrew's own record. nil when Homebrew did not install it.
+    public let homebrewToken: String?
 
     public init(app: InstalledApp, teamID: String?, source: UpdateSource?, lowConfidence: Bool, installable: Bool,
-                result: CheckResult, noSourceReason: NoSourceReason? = nil, appStoreTrackID: Int? = nil) {
-        self.appStoreTrackID = appStoreTrackID
+                result: CheckResult, noSourceReason: NoSourceReason? = nil, appStoreTrackID: Int? = nil,
+                homebrewToken: String? = nil) {
+        self.appStoreTrackID = appStoreTrackID; self.homebrewToken = homebrewToken
         self.app = app; self.teamID = teamID; self.source = source; self.lowConfidence = lowConfidence
         self.installable = installable; self.result = result
         if case .noSource = result { self.noSourceReason = noSourceReason ?? .noPublicFeed } else { self.noSourceReason = nil }
@@ -82,7 +85,7 @@ extension Sequence where Element == AppCheckOutcome {
 
 /// Chooses a source for each installed app, resolves the latest release and compares it with what is installed.
 /// Source precedence: user catalogue, Mac App Store receipt, Sparkle `SUFeedURL`, Electron `app-update.yml`,
-/// Homebrew cask match (by app filename, then by bundle ID).
+/// Homebrew (the cask that installed the app, then a match by app filename, then by bundle ID).
 public struct UpdateChecker: Sendable {
     private let fetcher: any HTTPFetching
     private let caskIndex: any CaskIndexProviding
@@ -92,16 +95,24 @@ public struct UpdateChecker: Sendable {
     private var builtInNoSource: Set<String> = []
     /// When set, each check first asks it for the curated catalogue, which then replaces `builtIn`.
     private let curated: (any CuratedCatalogueProviding)?
+    /// Reads which apps Homebrew installed, once for each check. nil: nothing is read.
+    private let readHomebrew: (@Sendable () -> HomebrewInventory)?
+    private var homebrew = HomebrewInventory.empty
     private let environment: HostEnvironment
     private let teamID: @Sendable (String) -> String?
     private let concurrency: Int
     private let storeCountry: String
+    private let githubApps: (any GitHubAppsProviding)?
+    private let githubReleases: GitHubReleaseStore
 
     public init(fetcher: any HTTPFetching, caskIndex: any CaskIndexProviding, catalogue: UserCatalogue = .empty,
                 builtIn: [String: UpdateSource] = BuiltInCatalogue.feeds, environment: HostEnvironment = .current,
                 teamID: @escaping @Sendable (String) -> String? = { CodeSigningIdentity.teamID(ofBundleAt: URL(fileURLWithPath: $0)) },
                 concurrency: Int = FetchLimits.concurrency, storeCountry: String? = nil,
-                curated: (any CuratedCatalogueProviding)? = nil) {
+                curated: (any CuratedCatalogueProviding)? = nil, githubApps: (any GitHubAppsProviding)? = nil,
+                githubReleases: GitHubReleaseStore? = nil, homebrew: (@Sendable () -> HomebrewInventory)? = nil) {
+        self.githubApps = githubApps; self.githubReleases = githubReleases ?? GitHubReleaseStore(fetcher: fetcher)
+        readHomebrew = homebrew
         self.fetcher = fetcher; self.caskIndex = caskIndex; self.catalogue = catalogue; self.builtIn = builtIn; self.curated = curated
         self.environment = environment; self.teamID = teamID; self.concurrency = max(1, concurrency)
         self.storeCountry = storeCountry ?? AppStoreResolver.country()
@@ -129,13 +140,17 @@ public struct UpdateChecker: Sendable {
         return false
     }
 
-    /// This checker with the curated catalogue applied, when there is a provider; otherwise unchanged.
+    /// This checker with the curated catalogue, the GitHub app list and Homebrew's records applied, when it has providers
+    /// for them. An app in both lists keeps its catalogue entry.
     private func withCurated() async -> UpdateChecker {
-        guard let curated else { return self }
-        let current = await curated.catalogue()
         var copy = self
-        copy.builtIn = current.feeds
-        copy.builtInNoSource = current.noSource
+        if let readHomebrew { copy.homebrew = readHomebrew() }
+        if let curated {
+            let current = await curated.catalogue()
+            copy.builtIn = current.feeds
+            copy.builtInNoSource = current.noSource
+        }
+        if let githubApps { copy.builtIn.merge(await githubApps.githubApps().sources) { catalogue, _ in catalogue } }
         return copy
     }
 
@@ -148,8 +163,7 @@ public struct UpdateChecker: Sendable {
     /// Results are in input order. Apps ignored by the catalogue are omitted, unless `includeIgnored` is set: then each
     /// comes back as a `.noSource` outcome with reason `.ignored`, still without any lookup or request.
     public func check(_ apps: [InstalledApp], includeIgnored: Bool = false) async -> [AppCheckOutcome] {
-        if curated != nil { return await withCurated().checkResolved(apps, includeIgnored: includeIgnored) }
-        return await checkResolved(apps, includeIgnored: includeIgnored)
+        await withCurated().checkResolved(apps, includeIgnored: includeIgnored)
     }
 
     private func checkResolved(_ apps: [InstalledApp], includeIgnored: Bool) async -> [AppCheckOutcome] {
@@ -201,16 +215,17 @@ public struct UpdateChecker: Sendable {
 
     private func checkOne(_ app: InstalledApp, siblings: Set<String>, store: Result<AppStoreLookup, RefusalReason>?,
                           trace: ExplainTrace?) async -> AppCheckOutcome {
+        let homebrewToken = app.isAppStore ? nil : homebrew.record(forAppAt: app.path)?.token
         // The catalogue's ignore comes before any network request, including the App Store lookup.
         if let id = app.bundleID, catalogue.entries[id] == .ignore {
             trace?.add("catalogue: \(id) is ignored; nothing is looked up or fetched")
             return AppCheckOutcome(app: app, teamID: nil, source: nil, lowConfidence: false, installable: false,
-                                   result: .noSource, noSourceReason: .ignored)
+                                   result: .noSource, noSourceReason: .ignored, homebrewToken: homebrewToken)
         }
         if updatedElsewhere(app) {
             trace?.add("curated catalogue: \(app.bundleID ?? "") has no update of its own; nothing is looked up or fetched")
             return AppCheckOutcome(app: app, teamID: nil, source: nil, lowConfidence: false, installable: false,
-                                   result: .noSource, noSourceReason: .updatedElsewhere)
+                                   result: .noSource, noSourceReason: .updatedElsewhere, homebrewToken: homebrewToken)
         }
         let team = teamID(app.path)
         func make(_ source: UpdateSource?, _ result: CheckResult, low: Bool = false, installable: Bool? = nil,
@@ -218,7 +233,7 @@ public struct UpdateChecker: Sendable {
             // Receipt-bearing apps belong to the App Store, whatever a catalogue override selected.
             let canInstall = app.isAppStore ? false : (installable ?? { if case .updateAvailable = result { return !low }; return false }())
             return AppCheckOutcome(app: app, teamID: team, source: source, lowConfidence: low, installable: canInstall,
-                                   result: result, noSourceReason: noSource, appStoreTrackID: trackID)
+                                   result: result, noSourceReason: noSource, appStoreTrackID: trackID, homebrewToken: homebrewToken)
         }
         if app.isAppStore, !catalogueOverrides(app) {
             return await checkAppStore(app, store: store, trace: trace, make: make)
@@ -235,6 +250,8 @@ public struct UpdateChecker: Sendable {
             case .sparkle(let feed): resolved = await SparkleResolver.resolve(feed: feed, fetcher: fetcher, environment: environment, installedBuild: app.build, installedShortVersion: app.shortVersion)
             case .electron(let feed): resolved = await ElectronResolver.resolve(feed: feed, fetcher: fetcher, environment: environment)
             case .homebrewCask(let token): resolved = await HomebrewResolver.resolve(token: token, fetcher: fetcher, environment: environment)
+            case .githubRelease(let repository, let assetPrefix):
+                resolved = await GitHubReleaseResolver.resolve(repository: repository, assetPrefix: assetPrefix, releases: githubReleases, environment: environment)
             case .appStore(let trackID):
                 // Only reachable through a hand-written catalogue source; it cannot name a track ID, so refuse.
                 resolved = .failure(.invalidSource("App Store source id\(trackID) cannot be set by catalogue"))
@@ -324,7 +341,7 @@ public struct UpdateChecker: Sendable {
             switch source {
             case .sparkle(let feed), .electron(let feed):
                 return feed.isHTTPS ? .source(source) : .refused(.insecureFeed(feed.absoluteString))
-            case .homebrewCask, .appStore: return .source(source)
+            case .homebrewCask, .githubRelease, .appStore: return .source(source)
             }
         } else if let id = app.bundleID, catalogue.entries[id] != nil {
             trace?.add("catalogue: no source entry")
@@ -342,8 +359,16 @@ public struct UpdateChecker: Sendable {
         }
         trace?.add("Electron: no usable app-update.yml")
         let none = Decision.none(app.bundleID == NoSourceReason.patchedBundleID ? .thisApp : .noPublicFeed)
+        // Homebrew's own record of what it installed beats a match by name. A third-party tap's cask is not in the
+        // public list, and one that has been withdrawn from it has no update to offer.
+        let installed = homebrew.record(forAppAt: app.path)
+        if let installed { trace?.add("Homebrew: installed as cask \(installed.commandName) \(installed.version)") }
         switch await caskIndex.index() {
         case .success(let index):
+            if let installed, installed.isFromMainTap, index.contains(token: installed.token) {
+                trace?.add("Homebrew: chose \(installed.token), the cask this app was installed with")
+                return .source(.homebrewCask(token: installed.token))
+            }
             if let match = index.match(for: app, installedBundleIDs: siblings, trace: trace) {
                 return .source(.homebrewCask(token: match.token), lowConfidence: match.lowConfidence)
             }

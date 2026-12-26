@@ -30,14 +30,22 @@ public enum HomebrewResolver {
         return parse(data, token: token, environment: environment)
     }
 
+    private static func platformKey(_ environment: HostEnvironment) -> String? {
+        MacOSName.name(forMajor: environment.osMajor).map { environment.arch == .arm64 ? "arm64_\($0)" : $0 }
+    }
+
+    /// The cask as it applies to this Mac: the fields that differ for its macOS version and processor replace the general ones.
+    public static func applyingVariation(_ cask: [String: Any], environment: HostEnvironment) -> [String: Any] {
+        guard let platform = platformKey(environment), let variations = cask["variations"] as? [String: [String: Any]],
+              let variation = variations[platform] else { return cask }
+        return cask.merging(variation) { $1 }
+    }
+
     public static func parse(_ data: Data, token: String, environment: HostEnvironment) -> Result<UpdateOffer, RefusalReason> {
         guard data.count <= FetchLimits.feedBytes else { return .failure(.tooLarge) }
-        guard var record = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return .failure(.malformedFeed("cask JSON")) }
-        let name = MacOSName.name(forMajor: environment.osMajor)
-        let platform = name.map { environment.arch == .arm64 ? "arm64_\($0)" : $0 }
-        if let platform, let variations = record["variations"] as? [String: [String: Any]], let variation = variations[platform] {
-            for (key, value) in variation { record[key] = value }
-        }
+        guard let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return .failure(.malformedFeed("cask JSON")) }
+        let platform = platformKey(environment)
+        let record = applyingVariation(decoded, environment: environment)
         if let supported = record["supported_platforms"] as? [String] {
             guard let platform, supported.contains(platform) else { return .failure(.noCompatibleItem) }
         }
@@ -267,6 +275,8 @@ public struct CaskIndex: Sendable, Equatable {
         }
         tokensByApp = map; identities = ids; self.evidence = evidence; self.idsByToken = idsByToken; meta = metas
     }
+    /// Whether the list holds this cask (withdrawn and disabled ones are left out of it).
+    public func contains(token: String) -> Bool { meta[token] != nil }
     public func token(forAppNamed name: String) -> String? {
         guard let tokens = tokensByApp[name] else { return nil }
         let unique = Set(tokens)

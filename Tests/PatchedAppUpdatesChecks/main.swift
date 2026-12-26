@@ -134,6 +134,13 @@ final class FakeInstaller: AppUpdateInstalling, @unchecked Sendable {
     }
 
     // Experimental admin path: records every consent token it is given.
+    var moveHandler: @Sendable (AppStoreSwap, String) async throws -> AppUpdateReport = { _, _ in
+        AppUpdateReport(status: "moved_from_app_store", fromVersion: "1.0", toVersion: "2.0", backupFolder: "/b")
+    }
+    func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool) async throws -> AppUpdateReport {
+        recorder.note("move \((path as NSString).lastPathComponent) quit=\(quitIfRunning)")
+        return try await moveHandler(swap, path)
+    }
     var adminHandler: (@Sendable (AppCheckOutcome, AdminInteraction) async throws -> AppUpdateReport)?
     func update(_ outcome: AppCheckOutcome, quitIfRunning: Bool, admin: AdminInteraction?) async throws -> AppUpdateReport {
         guard let admin else { return try await update(outcome, quitIfRunning: quitIfRunning) }
@@ -273,6 +280,25 @@ check("update: success text is OutcomeText wording and the row becomes up to dat
     try expect(row.status == .upToDate && row.installedVersion == "2.0" && row.activity == .idle, "row after update: \(row)")
     try expect(installer.recorder.events.contains("update Bravo quit=false"), "first attempt must not quit")
     try expect(!controller.isWorking, "still working")
+}
+
+check("result lines: the app's translatable wording reads the same in English as the command line's") {
+    let reports = [
+        AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", backupFolder: "/b"),
+        AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", backupFolder: "/b", leftovers: ["/x", "/y"]),
+        AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", note: "installed by Apple's Installer"),
+        AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", leftovers: ["/x"], note: "installed by Patched's admin helper"),
+        AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", note: "installed by Apple's Installer from the developer's package (example.com)"),
+        AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", note: "installed by Patched's admin helper from the developer's package (?); no backup could be kept (disk (full)), so it cannot be rolled back"),
+        AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", note: "installed by Apple's Installer; no backup could be kept (disk full), so it cannot be rolled back"),
+        AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", note: "installed by Apple's Installer and something new"),
+        AppUpdateReport(status: "rolled_back", fromVersion: "2.0", toVersion: "1.0", backupFolder: "/b2", note: "something else"),
+        AppUpdateReport(status: "up_to_date", fromVersion: "2.0", toVersion: "2.0")]
+    for r in reports {
+        let expected = OutcomeText.line(name: "Bravo", status: r.status, from: r.fromVersion, to: r.toVersion, backupFolder: r.backupFolder,
+            reason: nil, detail: r.leftovers.isEmpty ? nil : "could not remove (use Recover): " + r.leftovers.joined(separator: ", "), note: r.note)
+        try expect(PlainOutcomeText.update(name: "Bravo", r) == expected, "\(PlainOutcomeText.update(name: "Bravo", r)) is not \(expected)")
+    }
 }
 
 check("update all continues past a failure and skips open apps without quitting them") {
@@ -803,6 +829,7 @@ registerAutomaticSelfUpdateChecks()
 registerEnforcedUpdateChecks()
 registerUpdateAllEntryChecks()
 registerAppStoreChecks()
+registerAppStoreMoveChecks()
 registerMenuAndManualAdminChecks()
 registerAppsListChecks()
 registerNoSourceActionChecks()
@@ -823,6 +850,7 @@ registerHistoryExportChecks()
 registerWhatsNewChecks()
 registerUpgradeChecks()
 registerUpdateWaitChecks()
+registerHomebrewScreenChecks()
 
 var failures = 0
 for (name, action) in cases {

@@ -19,6 +19,8 @@ public struct BackupRecord: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey { case bundleID, teamID, appName, shortVersion, build, originalPath, createdAt, installedByPackage }
     public var bundlePath: String? { folder.map { $0 + "/" + appName } }
+    /// Kept when an app moved from the App Store (AppStoreSwap.swift). Never put back by Roll back.
+    public var isAppStoreCopy: Bool { bundlePath.map { FileSafety.exists($0 + "/Contents/_MASReceipt") } ?? false }
 }
 
 /// How a transaction that reached the swap ended. Only the first two let the app be relaunched.
@@ -219,7 +221,9 @@ struct SwapEngine: Sendable {
 
     /// The bundle we would put back (or keep as the backup) must be the old app: signature, Team ID, bundle
     /// ID and version. Not Gatekeeper: it is what the user already had installed.
+    /// A Mac App Store copy is signed by Apple, not with the developer's certificate, so it has its own check.
     func verifyOld(_ path: String, _ journal: TransactionJournal) throws {
+        if journal.fromAppStore == true { return try verifyOldAppStoreCopy(path, journal) }
         try verifyBundle(path, journal, short: journal.oldShortVersion, build: journal.oldBuild, gatekeeper: false)
     }
 

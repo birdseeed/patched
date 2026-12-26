@@ -7,6 +7,9 @@ public enum UpdateSource: Sendable, Equatable {
     /// URL of the electron-builder `latest-mac.yml`.
     case electron(feed: URL)
     case homebrewCask(token: String)
+    /// The latest release of a public GitHub repository. `assetPrefix` picks the app's file by the start of its name, for
+    /// a repository that releases more than one product.
+    case githubRelease(repository: GitHubRepository, assetPrefix: String? = nil)
     /// The Mac App Store. Only reports a version; Patched never installs these (`app_store_managed`).
     case appStore(trackID: Int)
 
@@ -15,15 +18,17 @@ public enum UpdateSource: Sendable, Equatable {
         case .sparkle: return "sparkle"
         case .electron: return "electron"
         case .homebrewCask: return "homebrew"
+        case .githubRelease: return "github"
         case .appStore: return "appstore"
         }
     }
     public var isAppStore: Bool { if case .appStore = self { return true }; return false }
-    /// The feed URL, or the cask token, for display.
+    /// The feed URL, the cask token or the GitHub repository, for display.
     public var locator: String {
         switch self {
         case .sparkle(let feed), .electron(let feed): return feed.absoluteString
         case .homebrewCask(let token): return token
+        case .githubRelease(let repository, _): return repository.description
         case .appStore(let trackID): return "id\(trackID)"
         }
     }
@@ -75,6 +80,12 @@ public enum ArtifactFormat: String, Sendable, Equatable {
         if path.hasSuffix(".pkg") || path.hasSuffix(".mpkg") { return .pkg }
         for suffix in [".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tbz2", ".tar.xz", ".txz", ".tar"] where path.hasSuffix(suffix) {
             return .tarball
+        }
+        // WhatsApp's address names the format only in its query ("…/release/?version=…&extension=zip").
+        switch URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "extension" })?.value?.lowercased() {
+        case "zip"?: return .zip
+        case "dmg"?: return .dmg
+        default: break
         }
         switch mimeType?.lowercased() {
         case "application/x-apple-diskimage"?: return .dmg
@@ -156,6 +167,8 @@ public enum RefusalReason: Error, Sendable, Equatable {
     case appStoreManaged
     /// Apple returned conflicting App Store listings for one bundle ID.
     case lookupConflict(String)
+    /// The server is refusing more anonymous requests from this network for now. Says nothing about the app.
+    case rateLimited(String)
 
     public var code: String {
         switch self {
@@ -172,6 +185,7 @@ public enum RefusalReason: Error, Sendable, Equatable {
         case .offline: return "offline"
         case .appStoreManaged: return "app_store_managed"
         case .lookupConflict: return "lookup_conflict"
+        case .rateLimited: return "rate_limited"
         }
     }
     public var message: String {
@@ -189,6 +203,7 @@ public enum RefusalReason: Error, Sendable, Equatable {
         case .offline(let detail): return "couldn't reach the server: \(detail)"
         case .appStoreManaged: return "Update in the App Store"
         case .lookupConflict(let detail): return "conflicting App Store listings: \(detail)"
+        case .rateLimited(let host): return "\(host) is limiting checks from this network; Patched will try again later"
         }
     }
 }

@@ -48,6 +48,12 @@ public enum PlainRefusalText {
             return String(localized: "The download wasn't the update Patched expected for \(app), so nothing was changed.")
         case .appStoreManaged:
             return String(localized: "\(app) comes from the App Store. Update it there.")
+        case .appStoreSwap(.older, _):
+            return String(localized: "The App Store has a newer version of \(app) than its developer's website, so nothing was changed. Try again after the developer's next release.")
+        case .appStoreSwap(.dataWouldNotCarryOver, _):
+            return String(localized: "The developer's version of \(app) couldn't use the data you have now, so nothing was changed.")
+        case .appStoreSwap(.notOffered, _):
+            return String(localized: "Patched can't move this copy of \(app). Nothing was changed.")
         case .cannotPinIdentity:
             return String(localized: "Patched can't check who made \(app), so it left it alone. Nothing was changed.")
         case .needsAdmin, .needsAdminApproval, .needsInteractiveAdmin:

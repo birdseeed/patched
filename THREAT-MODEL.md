@@ -50,6 +50,10 @@ migrated on first launch stays migrated, and the older version may not be able t
 it. The app, the CLI result and the README say so; Time Machine remains the way to
 restore data.
 
+**Finder information.** Some developers' disk images attach Finder information or a resource fork to files and folders in the app.
+No signature covers those. Patched's own signature check accepts them, but `codesign --verify --strict` doesn't, so Patched removes just these
+two attributes from its own unpacked copy before checking it, for updates and for Self Service installs. The checks themselves are unchanged.
+
 ## What the tool trusts
 
 - TLS and the system's certificate store, for downloads.
@@ -57,7 +61,7 @@ restore data.
   Security framework and `spctl`.
 - The Team ID in the installed app's signature, as the publisher's identity.
 - Sparkle EdDSA public keys shipped inside installed apps.
-- The update feeds (Sparkle, Electron, Homebrew), but only to say where to
+- The update feeds (Sparkle, Electron, Homebrew, GitHub releases), but only to say where to
   download from. Everything they say is checked against the above.
 - The curated catalogue: per-app sources (Sparkle, Electron or a Homebrew cask), apps
   with no update of their own, and developer package routes. A baseline is compiled into
@@ -75,6 +79,19 @@ restore data.
   app's own pins reject. The worst a hostile signed catalogue can do is point an app at a
   wrong but correctly signed source, or hide an app's updates as "updated elsewhere"; the
   user's `catalogue.json` overrides any entry.
+- GitHub release records, for apps on the signed list `catalogue/github-apps.json` (the
+  same key, expiry and serial rules as the catalogue, over a context of its own,
+  `patched-github-apps-v1`) and for repositories the user names in `catalogue.json`. Each
+  is a single anonymous GET to `api.github.com` (4 MB cap, no redirect to another host).
+  The record must be a published release of exactly that repository, its tag a plain
+  version, and the file one of that release's own under
+  `https://github.com/<owner>/<name>/releases/download/`. The file's size, and its SHA-256
+  digest when GitHub gives one, are enforced; they come from the same place as the file, so
+  they catch a damaged or swapped download, not a hostile repository. That is what the
+  installed app's Team ID, notarisation and the version checks are for: someone who takes
+  over a repository cannot install anything the app's developer did not sign. A record is
+  cached for up to a week and used only while GitHub refuses more anonymous requests, so
+  for that long a withdrawn release could still be offered.
 - Apple's public App Store lookup (https, size-capped, strictly parsed), only to
   report a newer version of a Mac App Store app. It sends those apps' bundle IDs to
   Apple and nobody else, and its answer can never install anything (`app_store_managed`).
@@ -556,6 +573,10 @@ code. A scheduled run that found nothing, or had to wait, is recorded too. `patc
   the swap.
 - **A developer's own signing key or update server being compromised.** An update
   signed and notarised under the right Team ID is accepted.
+- **A Patched release that was not built from the public source.** Patched does not
+  check this when it updates itself. `scripts/check-release.sh` and the public
+  workflow that runs it on each release do, after it is published, so a mismatch is
+  visible to anyone but does not stop an update.
 - **Root, admin-owned apps and `.pkg` installers.** Refused (`needs_admin`,
   `unsupported_format`) unless the admin path below can take them: installer packages
   (on by default), a developer package route for a root-owned app (see "Developer
@@ -658,6 +679,33 @@ code. A scheduled run that found nothing, or had to wait, is recorded too. `patc
   installed by Homebrew is left for `brew uninstall --cask patched`, and the login item can
   only be removed by the app itself or by the user in System Settings.
 
+## Homebrew
+
+Patched reads Homebrew's Caskroom to learn which apps it installed, and runs `brew` for two jobs: correcting
+Homebrew's record after an update, and the optional list of command-line packages.
+
+- **Which `brew`.** Only `/opt/homebrew/bin/brew` or `/usr/local/bin/brew`, by fixed path and never from `PATH`. It must
+  resolve to a file inside that prefix that the current user owns and that is not writable by everyone. Never as root.
+  Homebrew's own code is trusted as far as the user who installed it already trusts it: it runs with their rights, and
+  anything able to change it could already do whatever Patched can.
+- **How.** An argument list, never a shell; tokens and package names must match Homebrew's own character set and can't
+  start with a dash; a short fixed environment; one command at a time, each with a timeout. `SUDO_ASKPASS` is
+  `/usr/bin/false`, so a step that wants an administrator fails instead of asking for a password.
+- **The record is a hint.** A Caskroom entry can only choose which public cask describes the app. The Team ID,
+  notarisation, version and digest checks on the download are the same as for any other source.
+- **After an update.** `brew upgrade --cask` runs only when the cask is exactly the version Patched has just installed
+  and verified. For an app that updates itself, Homebrew is first asked whether it thinks the app is out of date; if so
+  nothing is run. Any other cask must hold one app, a SHA-256, and nothing but links, completions and quit rules: a
+  package, script, launch job or dependency means it is left alone. The app is closed, and a copy of the verified bundle
+  is kept beside it. Afterwards the bundle ID, versions, signature, Team ID and notarisation are checked again and a new
+  quarantine mark counts as a difference. If anything is wrong the kept copy is swapped back.
+- **If it is cut short** (power loss, force quit) while Homebrew is replacing the app, the verified copy stays in
+  `.patched-homebrew-*` in the same folder and the previous version is in Patched's backups. Copies older than a day are
+  removed by the next such update. `patched recover` doesn't know about them.
+- **Command-line packages** have no developer signature for Patched to check. Homebrew checks each download against the
+  digest in its own list, and that is the only check. So the list is off by default, says this on the screen, runs only
+  on a click, and is never part of Update All for apps, automatic updates or notifications.
+
 ## State migration
 
 The current support and cache folders are `~/Library/Application Support/Patched/Updater`
@@ -695,6 +743,8 @@ the admin path), and `/usr/sbin/installer -pkg <its own copy> -target /`.
   one-time "Turn On…" banner that opens that page, and a status line in Settings > Updates.
 - Settings > Updates > "Update apps that need admin rights" off unregisters it. A helper the user
   switched off in Login Items stays registered and is never switched back on by Patched.
+- A copy an organisation installed (Patched.app belongs to another user and has a managed setting) never looks for, offers or installs new versions of itself: the MDM does that. A user can't cause this for
+  a copy they own, and faking it would need root (a forced preference).
 - Organisations: the managed boolean `AdminHelperEnabled` (domain `im.patched.app`) forces it on
   or off and locks the switch. A managed login items payload (Team ID `Y9352JY7U8`) pre-approves it,
   so managed Macs get it with no prompt at all.
@@ -709,9 +759,10 @@ are signed with the hardened runtime and no entitlements, so another process can
 into them. Patched in turn only talks to a helper signed as `im.patched.helper` by its own team,
 and checks the protocol version first.
 
-**What a request can say.** Two paths, nothing else: replace the app at `target` with the bundle at
-`staged`, or install the package at `package` for the app at `target`. The helper believes
-neither path:
+**What a request can say.** Two paths: replace the app at `target` with the bundle at
+`staged`, or install the package at `package` for the app at `target`. Moving an app from the
+App Store has two requests of its own, with their own rules (see "Moving an app from the App Store").
+The helper believes neither path:
 - `target` must be written plainly as `/Applications/Name.app` or `/Applications/Folder/Name.app`
   (no `//`, `.`, `..`, hidden components or nested apps), contain no symlink, carry no immutable
   flag, have no Mac App Store receipt, and verify (strict, all architectures, nested code,
@@ -756,8 +807,41 @@ date, which is the point. Package scripts are the widest part: a developer's own
 package can do anything as root, exactly as when an administrator types their password into
 Apple's Installer for it.
 
+**Moving an app from the App Store.** Added 25 December 2026 (`AppStoreSwap.swift`). Some developers
+offer the same app in the App Store and on their own website. **Move to Developer's Version…** in an app's
+… menu replaces the first with the second, so that Patched can update it.
+1. **One app, one person, one question.** Only that menu item starts it. Update All, automatic updates,
+   notifications and the command line cannot, and nothing suggests it. The question says what happens to
+   the app's settings, and the app is quit only if the question said it would be. It is not offered where
+   an organisation manages Patched, because its app licences may come through the App Store.
+2. **Only apps on a short list**, `AppStoreSwapList.swift`, compiled into Patched and the helper, so no
+   download can add to it and the helper does not take Patched's word for it. An app is listed only when
+   it is free in the App Store, nothing bought there would be lost, and both copies have the same bundle ID
+   and Team ID.
+3. **The old copy must really be the App Store's**: a receipt, the listed bundle ID and Team ID, and a
+   strict signature by Apple's Mac App Store certificate. The ordinary update path still refuses App Store
+   apps.
+4. **The new copy must be the developer's**: the listed bundle ID and Team ID, a Developer ID signature and
+   Gatekeeper's approval, checked by Patched and again by the helper on its own copy. Its version is never
+   older. It may be the same, which nothing else the helper does allows.
+5. **Data.** Patched never touches the app's data. Where the list says that data stays, the new copy must be
+   sandboxed, have every shared container the old one has, and meet the old copy's designated requirement,
+   which is how macOS decides that two copies are the same app. Otherwise the question says that the
+   developer's version starts afresh.
+6. **If the new copy fails its check once installed**, the App Store copy goes back. The helper accepts only
+   the exact files it took out (a SHA-256 it keeps in memory), within an hour, and only while the copy it
+   installed is still there.
+
+Going back later is an ordinary install from the App Store: **Go Back to the App Store…** shows the app in
+Finder and opens its page. The person moves the app to the Bin. The backup of the App Store copy is never
+used by Roll back.
+
+What this adds for a compromised user account: it can swap a listed app's App Store copy for its developer's
+genuine, current, notarised one. The app then has whatever access the developer's version asks for, which can
+be more than the App Store's sandbox allows.
+
 **Not done by the helper.** Rollbacks (they are downgrades; root-owned apps still roll back only
-through macOS's prompt when `PATCHED_ENABLE_ADMIN_UPDATES=1`), Patched's own self-update, App
+through macOS's prompt when `PATCHED_ENABLE_ADMIN_UPDATES=1`), Patched's own self-update, updates of App
 Store apps, fresh installs, Homebrew, and anything outside /Applications.
 
 **Proof.** The path and version rules, reply format and the installer's routing are checked with

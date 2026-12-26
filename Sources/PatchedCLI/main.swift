@@ -150,7 +150,10 @@ let fetcher = URLSessionFetcher()
 @MainActor func makeChecker() -> UpdateChecker {
     let cache = URL(fileURLWithPath: runtimeLocations.downloads).deletingLastPathComponent()
     return UpdateChecker(fetcher: fetcher, caskIndex: CaskIndexProvider(fetcher: fetcher, cacheDirectory: cache), catalogue: loadCatalogue(),
-                         curated: CuratedCatalogueProvider(fetcher: fetcher, cacheDirectory: cache))
+                         curated: CuratedCatalogueProvider(fetcher: fetcher, cacheDirectory: cache),
+                         githubApps: GitHubAppsProvider(fetcher: fetcher, cacheDirectory: cache),
+                         githubReleases: GitHubReleaseStore(fetcher: fetcher, cacheDirectory: cache),
+                         homebrew: { HomebrewService.system.inventory() })
 }
 
 /// An app path, or a bundle ID looked up in the applications root (or /Applications and ~/Applications).
@@ -211,7 +214,8 @@ let packageUpdates = enablePackageUpdates || AdminUpdateFlag.isPackageEnabled()
 
 @MainActor func makeInstaller() -> UpdateInstaller {
     UpdateInstaller(locations: runtimeLocations,
-                    adminPath: AdminUpdatePath.ifEnabled(adminFlag: enableAdminUpdates, packageFlag: enablePackageUpdates))
+                    adminPath: AdminUpdatePath.ifEnabled(adminFlag: enableAdminUpdates, packageFlag: enablePackageUpdates),
+                    homebrew: .system)
 }
 
 /// Where "Apple's Installer has opened" goes. Admin consent itself is decided by `CommandLineUpdates`:

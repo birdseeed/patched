@@ -161,6 +161,7 @@ private func noSourceOutcome(_ name: String, _ reason: NoSourceReason, id: Strin
         let sure = makeController(outcomes: [outcome(app("Sure"), .upToDate, source: brew)])
         await runCheck(sure)
         try expect(sure.rows[0].sourceBadge == "Homebrew", "confident homebrew: \(sure.rows[0].sourceBadge ?? "-")")
+        try expect(UpdateSource.githubRelease(repository: GitHubRepository("a/b")!).kind == "github", "the GitHub badge's kind")
     }
 
     check("apps list: only a real, still-listed .app folder can be revealed") {

@@ -503,6 +503,27 @@ func registerSelfServiceChecks() {
         let reason = try invalidReason(goodEntry(["Bad\u{202E}Key\nInjected": 1])).unwrapChecked()
         try expect(reason.contains("(a name that cannot be shown)") && !reason.contains("\u{202E}") && !reason.contains("Injected"), reason)
     }
+    check("unpacking: Finder information and resource forks are removed before the signature check, and nothing else is") {
+        for format in [ArtifactFormat.zip, .dmg] {
+            let w = try freshWorld(format: format)
+            let source = w.box.fixtures + "/src", app = source + "/Example.app"
+            let plain = app + "/Contents/Info.plist", readOnly = app + "/Contents/Resources/fake-team"
+            let info = Data(repeating: 1, count: 32)
+            func set(_ path: String, _ name: String) { _ = info.withUnsafeBytes { setxattr(path, name, $0.baseAddress!, 32, 0, 0) } }
+            set(plain, "com.apple.FinderInfo"); set(plain, "com.example.kept"); set(readOnly, "com.apple.ResourceFork")
+            set(app, "com.apple.FinderInfo"); set(app + "/Contents/Resources", "com.apple.FinderInfo")
+            chmod(readOnly, 0o444)
+            let archive = w.box.fixtures + "/marked." + format.rawValue
+            if format == .dmg { try dmg(from: source, to: archive) } else { try zip(app, to: archive) }
+            w.downloader.serve(w.url, from: archive)
+            _ = try await install(w)
+            func has(_ file: String, _ name: String) -> Bool { getxattr(w.destination + "/Contents/" + file, name, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }
+            try expect(!has("Info.plist", "com.apple.FinderInfo") && !has("Resources/fake-team", "com.apple.ResourceFork"), "left in place (\(format))")
+            try expect(!has("", "com.apple.FinderInfo") && !has("..", "com.apple.FinderInfo") && !has("Resources", "com.apple.FinderInfo"), "left on a folder (\(format))")
+            try expect(has("Info.plist", "com.example.kept"), "removed another attribute (\(format))")
+            try expectEqual(FileSafety.mode(w.destination + "/Contents/Resources/fake-team"), 0o444, "permissions")
+        }
+    }
 }
 
 /// Serves one feed body and records what was asked for.

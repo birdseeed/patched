@@ -20,7 +20,8 @@ already in `/Applications`.
 Clone and build somewhere private, such as a folder in your home directory, not
 under `/tmp`.
 
-There is no hosted CI. Run the local gate before submitting changes.
+Hosted CI only checks published releases against their source. Run the local gate
+before submitting changes.
 
 ## Contributions
 

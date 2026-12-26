@@ -607,6 +607,31 @@ check("dmg install works and the image is always detached") {
     let info = try tool("/usr/bin/hdiutil", ["info"])
     try expect(!info.contains(w.box.root), "an image from this check is still attached:\n\(info)")
 }
+check("dmg with Finder information in the app: an update removes it, and the signature must still pass") {
+    for (team, tampered) in [(teamA, false), (teamB, false), (teamA, true)] {
+        let w = try world(format: .dmg, newTeam: team)
+        let app = w.box.fixtures + "/src/Example.app", executable = app + "/Contents/MacOS/Example"
+        if tampered { try Data("TAMPERED".utf8).write(to: URL(fileURLWithPath: executable)) }
+        let info = Data(repeating: 1, count: 32)
+        for path in [app, app + "/Contents/Info.plist"] {
+            let marked = info.withUnsafeBytes { setxattr(path, "com.apple.FinderInfo", $0.baseAddress!, 32, 0, 0) }
+            try expectEqual(marked, 0, "could not mark \(path)")
+        }
+        try dmg(from: w.box.fixtures + "/src", to: w.archive)
+        let service = installer(w.box, downloader: w.downloader), update = offer("https://example.test/v2.dmg", format: .dmg)
+        if team == teamA && !tampered {
+            let report = try await service.update(appAt: w.target, offer: update)
+            try expectEqual(report.status, .installed); try expectEqual(try version(w.target), "2.0")
+            for path in [w.target, w.target + "/Contents/Info.plist"] {
+                try expect(getxattr(path, "com.apple.FinderInfo", nil, 0, 0, XATTR_NOFOLLOW) < 0, "left on \(path)")
+            }
+        } else {
+            try await expectRefusal("signature_invalid") { _ = try await service.update(appAt: w.target, offer: update) }
+            try expectEqual(try version(w.target), "1.0")
+        }
+        try expectClean(w.box)
+    }
+}
 check("dmg with the wrong app is refused and detached") {
     let w = try world(format: .dmg, newID: "test.other.App")
     try await expectRefusal("bundle_not_found") {
@@ -2060,6 +2085,15 @@ check("v2#4 failed directory removal keeps a cleanup-pending journal and reports
     try expectConsistent(w, new: false)
     try expect(journals(w.box).isEmpty, "journal should be gone after a discard")
 }
+check("GitHub releases: a download that is not the tagged version, or not newer, is refused; a journal keeps the source") {
+    let github = UpdateSource.githubRelease(repository: GitHubRepository("a/b")!)
+    func facts(_ short: String, _ build: String) -> BundleFacts { BundleFacts(bundleID: bundleID, shortVersion: short, build: build, sparklePublicEDKey: nil) }
+    let offer = UpdateOffer(displayVersion: "3.0.0", downloadURL: URL(string: "https://github.com/a/b/releases/download/v3.0.0/A.pkg")!, format: .pkg, source: github)
+    try UpdateInstaller.checkVersions(staged: facts("3.0.0", "70"), installed: facts("2.0.0", "57"), offer: offer)
+    try await expectRefusal("version_mismatch") { try UpdateInstaller.checkVersions(staged: facts("2.0.0", "57"), installed: facts("1.0", "9"), offer: offer) }
+    try await expectRefusal("not_newer") { try UpdateInstaller.checkVersions(staged: facts("3.0.0", "71"), installed: facts("3.0.0", "70"), offer: offer) }
+    try expectEqual(StoredOffer(offer).updateOffer, offer)
+}
 check("v2#5 Electron prereleases: beta to release accepted, release offer with beta download refused") {
     let electron = UpdateSource.electron(feed: URL(string: "https://example.test/latest-mac.yml")!)
     func facts(_ v: String) -> BundleFacts { BundleFacts(bundleID: bundleID, shortVersion: v, build: v, sparklePublicEDKey: nil) }
@@ -2529,12 +2563,14 @@ check("no shell anywhere and processes only through the fixed-path runner") {
 
 registerAdminChecks()
 registerHelperChecks()
+registerAppStoreSwapChecks()
 registerVendorPackageChecks()
 registerSelfServiceChecks()
 registerSelfUpdateChecks()
 registerSingleInstanceChecks()
 registerBackupCleanupChecks()
 registerSettledRecoveryChecks()
+registerHomebrewChecks()
 
 // Run only the temporary-root migration checks when requested explicitly.
 if Array(CommandLine.arguments.dropFirst()) == ["--migration"] { cases.removeAll() }

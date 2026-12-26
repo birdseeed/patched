@@ -70,11 +70,15 @@ extension AppUpdateRow {
         case "sparkle": name = "Sparkle"
         case "electron": name = "Electron"
         case "homebrew": name = "Homebrew"
+        case "github": name = "GitHub"
         case "App Store", "appstore": return String(localized: "App Store")
         default: return nil
         }
         return unconfirmed ? String(localized: "\(name) (unconfirmed)") : name
     }
+
+    /// The cask this app was installed with, from Homebrew's own record.
+    public var homebrewToken: String? { outcome?.homebrewToken }
 
     /// The status on the right of the list: short, with the target version for an update.
     @_spi(Testing) public var listStatus: String {
@@ -205,6 +209,7 @@ public struct AppsListView: View {
         .onChange(of: AppsListModel.availableFilters(controller.applicationsRows)) { offered in
             if !offered.contains(filter) { filter = .all }
         }
+        .appStoreMoveAlert(controller)
     }
 
     /// Laid out like the Updates screen's header: the summary first, then Cancel while checking, then the same
@@ -317,19 +322,38 @@ private struct AppsListRowView: View {
     let actions: AppsListActions
     let reveal: (AppUpdateRow) -> Void
 
+    private var versionLine: some View {
+        HStack(spacing: 8) {
+            Text(verbatim: row.installedVersion).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            if let badge = row.sourceBadge {
+                Self.badge(Text(verbatim: badge)).accessibilityLabel(Text("Source \(badge)"))
+            }
+        }
+    }
+
+    private var homebrewBadge: some View {
+        Self.badge(Text("Installed with Homebrew")).help(Text(verbatim: row.homebrewToken ?? ""))
+    }
+
+    private static func badge(_ text: Text) -> some View {
+        text.font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            .padding(.horizontal, 6).padding(.vertical, 1)
+            .background(Capsule().fill(Color.secondary.opacity(0.15)))
+    }
+
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             AppIconView(path: row.path, fallback: row.icon, provider: controller.iconProvider, size: 32, revision: row.installedVersion)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: row.name).font(.headline).lineLimit(1).truncationMode(.tail)
-                HStack(spacing: 8) {
-                    Text(verbatim: row.installedVersion).font(.callout).foregroundStyle(.secondary).lineLimit(1)
-                    if let badge = row.sourceBadge {
-                        Text(verbatim: badge).font(.caption).foregroundStyle(.secondary)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                            .accessibilityLabel(Text("Source \(badge)"))
+                if row.homebrewToken == nil {
+                    versionLine
+                } else {
+                    // Side by side where both fit in full; in a narrow window the second badge goes underneath.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { versionLine; homebrewBadge }
+                        VStack(alignment: .leading, spacing: 3) { versionLine; homebrewBadge }
                     }
                 }
             }
@@ -354,6 +378,7 @@ private struct AppsListRowView: View {
         if row.canOpenInAppStore {
             Button("Open in App Store") { controller.openInAppStore(id: row.id) }.disabled(row.activity != .idle)
         }
+        AppStoreMoveMenuItems(row: row, controller: controller)
         if controller.canIgnore(row) { Button("Hide") { controller.ignore(id: row.id) } }
         if controller.canStopIgnoring(row) { Button("Unhide") { controller.stopIgnoring(id: row.id) } }
         if controller.offersMissingAppReport(row) {
