@@ -411,6 +411,39 @@ Patched checks before it updates itself, made with my release key. Patched also 
 notarised, so a release needs both the release key and the Developer ID. Patched
 never updates itself from the disk image.
 
+## Check that a release matches this source
+
+Releases are built and signed on my Mac, so by themselves they ask you to trust
+that I built them from the code published here. You don't have to: the same source
+builds the same app, so anyone can rebuild a release and compare.
+
+GitHub does this for each release. [A public workflow](.github/workflows/check-release.yml)
+builds the tagged source on GitHub's own machine, compares it with the published
+files, and signs a statement if they match. With the
+[GitHub CLI](https://cli.github.com), check a file you downloaded against it:
+
+```sh
+gh attestation verify Patched-<version>.dmg --repo birdseeed/patched \
+  --signer-workflow birdseeed/patched/.github/workflows/check-release.yml \
+  --predicate-type https://patched.im/attestations/matches-source/v1
+```
+
+To trust neither me nor GitHub's build, do the same check on your own Mac. It needs
+Apple silicon and the Xcode version in
+[`packaging/xcode-version.txt`](packaging/xcode-version.txt), at
+`/Applications/Xcode.app` (another version, or another place, builds a slightly
+different app):
+
+```sh
+/bin/bash scripts/check-release.sh <version>
+```
+
+It downloads the release, builds the source in a temporary folder and compares every
+file. It sets aside only what my certificate and Apple add: the code signature (its
+entitlements and options must still match), the notarisation ticket, and the build
+number and Team ID in `Info.plist`. A match shows the download came from this code.
+It doesn't show that the code is free of mistakes.
+
 ## Uninstall
 
 Dragging Patched to the Trash leaves its data behind on purpose. The most important
