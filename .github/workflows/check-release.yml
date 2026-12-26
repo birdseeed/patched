@@ -83,6 +83,7 @@ jobs:
               if [[ ! -L /Applications/Xcode.app && -e /Applications/Xcode.app ]]; then sudo mv /Applications/Xcode.app /Applications/Xcode-other.app; fi
               sudo ln -sfn "$xcode" /Applications/Xcode.app
             fi
+            echo "DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer" >> "$GITHUB_ENV"
             exit 0
           done
           echo "::warning::This machine doesn't have Xcode build $wanted, so a difference may come from that alone."

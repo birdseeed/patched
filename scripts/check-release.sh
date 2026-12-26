@@ -145,7 +145,8 @@ for list in "$work/source/packaging/xcode-version.txt" "$scripts/../packaging/xc
 done
 xcode_build() { DEVELOPER_DIR=$1 /usr/bin/xcodebuild -version 2> /dev/null | /usr/bin/sed -n 's/^Build version //p'; }
 if [[ -z "${DEVELOPER_DIR:-}" && -n "$wanted" ]]; then
-    for candidate in /Applications/Xcode*.app/Contents/Developer; do
+    # The usual place first: the same Xcode elsewhere builds a different app.
+    for candidate in /Applications/Xcode.app/Contents/Developer /Applications/Xcode*.app/Contents/Developer; do
         if [[ -d "$candidate" && "$(xcode_build "$candidate")" = "$wanted" ]]; then export DEVELOPER_DIR=$candidate; break; fi
     done
 fi
