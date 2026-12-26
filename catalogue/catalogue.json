@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "serial": 4,
+  "serial": 5,
   "expires": "2027-06-30T00:00:00Z",
   "apps": [
     {
@@ -137,6 +137,281 @@
       "bundleID": "com.google.drivefs.shortcuts.slides",
       "note": "Google Slides shortcut, installed and updated with Google Drive",
       "noSource": true
+    },
+    {
+      "bundleID": "org.blenderfoundation.blender",
+      "note": "Blender: notarised, Team ID 68UA947AUU; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "blender" }
+    },
+    {
+      "bundleID": "com.vscodium",
+      "note": "VSCodium: notarised, Team ID VC39D2VNQ7; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "vscodium" }
+    },
+    {
+      "bundleID": "com.raspberrypi.rpi-imager",
+      "note": "Raspberry Pi Imager: notarised, Team ID 8RDZTRXE62; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "raspberry-pi-imager" }
+    },
+    {
+      "bundleID": "com.pais.handy",
+      "note": "Handy: notarised, Team ID UWFLB4GC25; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "handy" }
+    },
+    {
+      "bundleID": "com.tigervnc.tigervnc",
+      "note": "TigerVNC: notarised, Team ID S5LX88A9BW; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "tigervnc" }
+    },
+    {
+      "bundleID": "app.cyan.markedit",
+      "note": "MarkEdit: notarised, Team ID TCKG8FBVG6; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "markedit" }
+    },
+    {
+      "bundleID": "com.macpaw.site.Gemini2",
+      "note": "Gemini 2: notarised, Team ID S8EX82NJP6; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "gemini" }
+    },
+    {
+      "bundleID": "org.RedisLabs.RedisInsight-V2",
+      "note": "Redis Insight: notarised, Team ID UUK47G4BAZ; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "redis-insight" }
+    },
+    {
+      "bundleID": "cc.arduino.IDE2",
+      "note": "Arduino IDE: notarised, Team ID 7KT7ZWMCJT; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "arduino-ide" }
+    },
+    {
+      "bundleID": "com.epicgames.EpicGamesLauncher",
+      "note": "Epic Games Launcher: notarised, Team ID 96DBZ92D3Y; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "epic-games" }
+    },
+    {
+      "bundleID": "com.yubico.yubioath",
+      "note": "Yubico Authenticator: notarised, Team ID LQA3CS5MM7; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "yubico-authenticator" }
+    },
+    {
+      "bundleID": "org.krita",
+      "note": "Krita: notarised, Team ID DL93766A3G; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "krita" }
+    },
+    {
+      "bundleID": "ai.unsloth.studio",
+      "note": "Unsloth: notarised, Team ID 4RAD85856P; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "unsloth" }
+    },
+    {
+      "bundleID": "uk.org.marginal.qlvideo",
+      "note": "QuickLook Video: notarised, Team ID R8954VZGV2; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "quicklook-video" }
+    },
+    {
+      "bundleID": "ru.starmel.OpenSuperWhisper",
+      "note": "OpenSuperWhisper: notarised, Team ID 8LLDD7HWZK; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "opensuperwhisper" }
+    },
+    {
+      "bundleID": "io.agentsview.desktop",
+      "note": "AgentsView: notarised, Team ID F5VF635APT; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "agentsview" }
+    },
+    {
+      "bundleID": "com.axosoft.gitkraken",
+      "note": "GitKraken: notarised, Team ID T7QVVUTZQ8; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "gitkraken" }
+    },
+    {
+      "bundleID": "com.neovide.neovide",
+      "note": "Neovide: notarised, Team ID X8CNW77992; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "neovide-app" }
+    },
+    {
+      "bundleID": "llc.turing.CrystalFetch",
+      "note": "CrystalFetch: notarised, Team ID WDNLXAD4W8; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "crystalfetch" }
+    },
+    {
+      "bundleID": "com.logseq.logseq",
+      "note": "Logseq: notarised, Team ID K378MFWK59; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "logseq" }
+    },
+    {
+      "bundleID": "download.mkvtoolnix.MKVToolNix",
+      "note": "MKVToolNix: notarised, Team ID H4MM26UAYB; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "mkvtoolnix-app" }
+    },
+    {
+      "bundleID": "com.kingsoft.wpsoffice.mac",
+      "note": "WPS Office (Chinese edition): notarised, Team ID YK4WKE5WAM; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "wpsoffice-cn" }
+    },
+    {
+      "bundleID": "com.mojang.minecraftlauncher",
+      "note": "Minecraft: notarised, Team ID UBF8T346G9; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "minecraft" }
+    },
+    {
+      "bundleID": "tv.jellyfin.player",
+      "note": "Jellyfin Media Player: notarised, Team ID 6YC6EAV7ES; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "jellyfin-media-player" }
+    },
+    {
+      "bundleID": "com.sourcegit-scm.sourcegit",
+      "note": "SourceGit: notarised, Team ID D2K4552WY3; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "sourcegit" }
+    },
+    {
+      "bundleID": "ai.storyteller.wordcraft",
+      "note": "WordCraft: notarised, Team ID DJ6XS33FX8; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "wordcraft" }
+    },
+    {
+      "bundleID": "io.visualvm.VisualVM",
+      "note": "VisualVM: notarised, Team ID VB5E2TV963; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "visualvm" }
+    },
+    {
+      "bundleID": "me.nabdev.iloader",
+      "note": "iloader: notarised, Team ID 42Q7QX86GV; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "iloader" }
+    },
+    {
+      "bundleID": "app.yaak.desktop",
+      "note": "Yaak: notarised, Team ID 7PU3P6ELJ8; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "yaak" }
+    },
+    {
+      "bundleID": "net.oldj.switchhosts",
+      "note": "SwitchHosts: notarised, Team ID J5J6USUX2F; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "switchhosts" }
+    },
+    {
+      "bundleID": "org.squidowl.halloy",
+      "note": "Halloy: notarised, Team ID HNFK32UW56; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "halloy" }
+    },
+    {
+      "bundleID": "com.stengo.DeskPad",
+      "note": "DeskPad: notarised, Team ID TYPC962S4N; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "deskpad" }
+    },
+    {
+      "bundleID": "io.robbie.HomeAssistant",
+      "note": "Home Assistant: notarised, Team ID QMQYCKL255; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "home-assistant" }
+    },
+    {
+      "bundleID": "gold.samhenri.LidAngleSensor",
+      "note": "LidAngleSensor: notarised, Team ID SM75355Y6R; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "lidanglesensor" }
+    },
+    {
+      "bundleID": "com.neohtop.dev",
+      "note": "NeoHtop: notarised, Team ID 785JV74B9Y; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "neohtop" }
+    },
+    {
+      "bundleID": "com.asagoo.tofu",
+      "note": "Tofu: notarised, Team ID BT2QA6QHBE; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "tofu" }
+    },
+    {
+      "bundleID": "com.tidal.desktop",
+      "note": "TIDAL: notarised, Team ID GK2243L7KB; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "tidal" }
+    },
+    {
+      "bundleID": "io.hoppscotch.desktop",
+      "note": "Hoppscotch: notarised, Team ID XBK86CMQGZ; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "hoppscotch" }
+    },
+    {
+      "bundleID": "com.libretro.RetroArch",
+      "note": "RetroArch: notarised, Team ID UK699V5ZS8; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "retroarch" }
+    },
+    {
+      "bundleID": "com.jamf.jamf-migrator",
+      "note": "Replicator: notarised, Team ID PS2F6S478M; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "replicator" }
+    },
+    {
+      "bundleID": "dev.firezone.firezone",
+      "note": "Firezone: notarised, Team ID 47R2M6779T; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "firezone" }
+    },
+    {
+      "bundleID": "megacmd.mac",
+      "note": "MEGAcmd: notarised, Team ID T9RH74Y7L9; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "megacmd-app" }
+    },
+    {
+      "bundleID": "org.nteract.desktop",
+      "note": "nteract: notarised, Team ID 2YJ64GUAVW; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "nteract" }
+    },
+    {
+      "bundleID": "com.connectify.Speedify",
+      "note": "Speedify: notarised, Team ID 42L9495X72; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "speedify" }
+    },
+    {
+      "bundleID": "org.littletonrobotics.advantagescope",
+      "note": "AdvantageScope: notarised, Team ID 6S3UQC528P; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "advantagescope" }
+    },
+    {
+      "bundleID": "io.natethompson.Shifty",
+      "note": "Shifty: notarised, Team ID 3Q7XKEDZ36; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "shifty" }
+    },
+    {
+      "bundleID": "org.jitsi",
+      "note": "Jitsi: notarised, Team ID 9J46G85C89; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "jitsi" }
+    },
+    {
+      "bundleID": "com.attilamiklosi.yos.launchpadmanager",
+      "note": "Launchpad Manager: notarised, Team ID BT9HNZ88LQ; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "launchpad-manager" }
+    },
+    {
+      "bundleID": "com.fenn.app",
+      "note": "Fenn: notarised, Team ID 9Q8294BN3U; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "fenn" }
+    },
+    {
+      "bundleID": "com.bombich.ccc",
+      "note": "Carbon Copy Cloner: notarised, Team ID L4F2DED5Q7; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "carbon-copy-cloner" }
+    },
+    {
+      "bundleID": "io.liriliri.aya",
+      "note": "AYA: notarised, Team ID 6V6J76BLR9; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "aya" }
+    },
+    {
+      "bundleID": "com.electron.iconscout",
+      "note": "IconScout: notarised, Team ID VT33U5MQ8Q; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "iconscout" }
+    },
+    {
+      "bundleID": "com.motionik.screenrecorder",
+      "note": "Motionik: notarised, Team ID D7M525AJD2; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "motionik" }
+    },
+    {
+      "bundleID": "com.commandqapp.CommandQ",
+      "note": "CommandQ: notarised, Team ID 3A6K89K388; the match by name was unconfirmed or its own feed is broken",
+      "source": { "homebrewCask": "commandq" }
+    },
+    {
+      "bundleID": "com.cordlessdog.Stay",
+      "note": "Stay: pins a Sparkle key; this is its signed feed (Team ID N87J278237)",
+      "source": { "sparkle": "https://cordlessdog.com/stay/appcast.xml" }
     }
   ]
 }

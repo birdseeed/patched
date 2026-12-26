@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "serial": 1,
+  "serial": 3,
   "expires": "2027-06-30T00:00:00Z",
   "apps": [
     {
@@ -12,6 +12,91 @@
       "bundleID": "com.jamf.ce.printermanager",
       "note": "Jamf Printer Manager: a zip holding the app, signed by JAMF Software (483DWKW443)",
       "repository": "jamf/jamf-printer-manager"
+    },
+    {
+      "bundleID": "com.jamf.jamfsync",
+      "note": "Jamf Sync: notarised, Team ID 483DWKW443",
+      "repository": "jamf/JamfSync"
+    },
+    {
+      "bundleID": "com.jssmut.jssmut",
+      "note": "The MUT: notarised, Team ID 483DWKW443",
+      "repository": "jamf/mut"
+    },
+    {
+      "bundleID": "com.jamf.pse.jamfStatus",
+      "note": "jamfStatus: notarised, Team ID PS2F6S478M",
+      "repository": "jamf/jamfStatus"
+    },
+    {
+      "bundleID": "com.jamf.pse.ReEnroller",
+      "note": "ReEnroller: notarised, Team ID PS2F6S478M",
+      "repository": "jamf/ReEnroller"
+    },
+    {
+      "bundleID": "jamf.ie.jamfcpr",
+      "note": "jamfcpr: notarised, Team ID PS2F6S478M",
+      "repository": "BIG-RAT/jamfcpr"
+    },
+    {
+      "bundleID": "com.jamf.pse.prune",
+      "note": "Prune: notarised, Team ID PS2F6S478M",
+      "repository": "BIG-RAT/Prune"
+    },
+    {
+      "bundleID": "com.jamf.pse.ObjectInfo",
+      "note": "Object Info: notarised, Team ID PS2F6S478M",
+      "repository": "BIG-RAT/Object-Info"
+    },
+    {
+      "bundleID": "pse.jamf.mobile-to-local",
+      "note": "mobile_to_local: notarised, Team ID PS2F6S478M",
+      "repository": "BIG-RAT/mobile_to_local"
+    },
+    {
+      "bundleID": "com.jamf.pse.ManagedAppSchemaBuilder",
+      "note": "Managed App Schema Builder: notarised, Team ID PS2F6S478M",
+      "repository": "BIG-RAT/Managed-App-Schema-Builder"
+    },
+    {
+      "bundleID": "com.jamfpse.lastrun",
+      "note": "Last Run: notarised, Team ID PS2F6S478M",
+      "repository": "BIG-RAT/Last-Run"
+    },
+    {
+      "bundleID": "com.grahamrpugh.AutoPkg-Wizard",
+      "note": "AutoPkg Wizard: notarised, Team ID T4SK8ZXCXG",
+      "repository": "macadmins/autopkg-wizard"
+    },
+    {
+      "bundleID": "se.mikaellofgren.RecipeBuilder",
+      "note": "RecipeBuilder: notarised, Team ID F489D96499",
+      "repository": "mikaellofgren/RecipeBuilder"
+    },
+    {
+      "bundleID": "com.nicoverbruggen.phpmon",
+      "note": "PHP Monitor: notarised, Team ID 8M54J5J787",
+      "repository": "nicoverbruggen/phpmon"
+    },
+    {
+      "bundleID": "com.eddmann.ClaudeMeter",
+      "note": "ClaudeMeter: notarised, Team ID ANGUD7343N",
+      "repository": "eddmann/ClaudeMeter"
+    },
+    {
+      "bundleID": "dev.tryomarchy.native",
+      "note": "Try Omarchy: notarised, Team ID RZC79MPD34",
+      "repository": "omacom/try-omarchy"
+    },
+    {
+      "bundleID": "me.saffer.sill.mac",
+      "note": "Sill: notarised, Team ID 9B2KKVM937",
+      "repository": "Saffsanity/sill"
+    },
+    {
+      "bundleID": "com.berkergungor.ScrollSnap",
+      "note": "ScrollSnap: notarised, Team ID 894AUNHU54",
+      "repository": "Brkgng/ScrollSnap"
     }
   ]
 }
