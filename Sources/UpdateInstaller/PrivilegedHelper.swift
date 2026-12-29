@@ -8,7 +8,8 @@ import UpdateSources
 // Patched.app, registered with SMAppService, that replaces apps in /Applications which Patched cannot replace as the
 // user, and installs developer packages for them, without a password prompt for each update.
 //
-// What the helper trusts from Patched: nothing but two paths per request. Everything else it works out itself:
+// What the helper trusts from Patched: nothing but two paths per request (and, to go back a version, an administrator's
+// approval that it checks with macOS). Everything else it works out itself:
 // - Only a process signed by the helper's own Developer ID team, as Patched's app or CLI, can connect
 //   (checked by the system on the connection's audit token).
 // - The app to update must already be in /Applications, signed with a Developer ID by some team, and not from the
@@ -16,7 +17,10 @@ import UpdateSources
 // - The helper copies the update into a folder only root can write, then checks its own copy: Developer ID
 //   signature from the same team, same bundle ID, notarised (Gatekeeper), strictly newer. Packages: Developer ID
 //   Installer from the same team, notarised, and never an older version of the app.
-// - No shell, no commands from the request, nothing outside /Applications, no downgrades, no rollbacks.
+// - No shell, no commands from the request, nothing outside /Applications, and no downgrades, except putting back the
+//   exact version it replaced itself, once an administrator has approved that (HelperRollback.swift).
+// - A new app is installed only from its developer's package, only when Patched's signed install catalogue names it, and
+//   once an administrator has approved that (PackageFirstInstall.swift).
 
 /// Names shared by the app, the CLI and the helper.
 public enum PrivilegedHelperIdentity {
@@ -29,7 +33,8 @@ public enum PrivilegedHelperIdentity {
     /// Patched's app and its command line tool: the only clients.
     public static let clientIdentifiers = ["im.patched.app", "im.patched.cli"]
     /// Bumped when the XPC interface changes; a mismatch is "helper unavailable", never a guess.
-    public static let protocolVersion = 2
+    /// 0.7.0 ships 2, without the roll back request, so later versions start at 3.
+    public static let protocolVersion = 3
 
     /// Developer ID Application leaf and Developer ID intermediate (Apple's OIDs), so a Mac App Store or Apple
     /// Development certificate from the same team never matches.
@@ -71,6 +76,17 @@ public enum PrivilegedHelperIdentity {
     func replaceApplication(at target: String, withStagedBundleAt staged: String, reply: @escaping @Sendable (String?) -> Void)
     /// Installs a copy of the flat package at `package` with Apple's `installer`, for the app at `target`.
     func installPackage(at package: String, forApplicationAt target: String, reply: @escaping @Sendable (String?) -> Void)
+    /// The same, for a package that doesn't name the app (Zoom's). `list` and `signature` are Patched's signed install
+    /// catalogue, which the helper checks itself before it takes the package's identifier from it.
+    func installPackage(at package: String, forApplicationAt target: String, list: Data, signature: String,
+                        reply: @escaping @Sendable (String?) -> Void)
+    /// Puts back the version the helper itself last replaced at `target`, from the copy at `staged`. `grant` is the
+    /// external form of an authorization that an administrator approved.
+    func rollBackApplication(at target: String, toBundleAt staged: String, grant: Data, reply: @escaping @Sendable (String?) -> Void)
+    /// Installs an app that isn't there yet from its developer's package (PackageFirstInstall.swift). `list` and `signature`
+    /// are Patched's signed install catalogue, which the helper checks itself; `grant` is as for a roll back.
+    func installCatalogueApp(_ bundleID: String, fromPackageAt package: String, list: Data, signature: String, grant: Data,
+                             reply: @escaping @Sendable (String?) -> Void)
     /// Replaces the Mac App Store copy at `target` with its developer's own version, for the few apps on the helper's
     /// own list (AppStoreSwap.swift).
     func replaceAppStoreApplication(at target: String, withStagedBundleAt staged: String, reply: @escaping @Sendable (String?) -> Void)
@@ -177,6 +193,8 @@ public enum HelperPolicy {
         case "package_version_mismatch": return .packageVersionMismatch(text)
         case "version_mismatch": return .versionMismatch(text)
         case "busy": return .busy(text)
+        case "admin_denied": return .adminDenied(text)
+        case "rollback_not_recorded": return .rollbackNotRecorded(text)
         case "app_store_swap_not_offered": return .appStoreSwap(.notOffered, text)
         case "app_store_swap_older": return .appStoreSwap(.older, text)
         default: return fallback(text)
@@ -274,7 +292,10 @@ public protocol PrivilegedHelperServing: Sendable {
     /// Registered, approved, wanted, and this process is signed so the helper would accept it.
     var isActive: Bool { get }
     func replaceApplication(at target: String, withStagedBundleAt staged: String) async throws
-    func installPackage(at package: String, forApplicationAt target: String) async throws
+    /// `list` only for an app whose package the install catalogue identifies (`InstallCatalogueProviding.signedList(identifyingPackageOf:)`).
+    func installPackage(at package: String, forApplicationAt target: String, list: SignedInstallCatalogue?) async throws
+    func rollBackApplication(at target: String, toBundleAt staged: String, grant: Data) async throws
+    func installCatalogueApp(_ bundleID: String, fromPackageAt package: String, list: SignedInstallCatalogue, grant: Data) async throws
     func replaceAppStoreApplication(at target: String, withStagedBundleAt staged: String) async throws
     func restoreAppStoreApplication(at target: String, toBundleAt staged: String) async throws
 }
@@ -311,9 +332,27 @@ public final class XPCPrivilegedHelper: PrivilegedHelperServing, @unchecked Send
         if let reply { throw HelperPolicy.refusal(fromReply: reply) { .privilegedReplaceFailed($0) } }
     }
 
-    public func installPackage(at package: String, forApplicationAt target: String) async throws {
+    public func installPackage(at package: String, forApplicationAt target: String, list: SignedInstallCatalogue?) async throws {
         let reply = try await call(timeout: packageTimeout) { proxy, done in
-            proxy.installPackage(at: package, forApplicationAt: target, reply: done)
+            if let list {
+                proxy.installPackage(at: package, forApplicationAt: target, list: list.data, signature: list.signatureText, reply: done)
+            } else {
+                proxy.installPackage(at: package, forApplicationAt: target, reply: done)
+            }
+        }
+        if let reply { throw HelperPolicy.refusal(fromReply: reply) { .installerFailed($0) } }
+    }
+
+    public func rollBackApplication(at target: String, toBundleAt staged: String, grant: Data) async throws {
+        let reply = try await call(timeout: 30 * 60) { proxy, done in
+            proxy.rollBackApplication(at: target, toBundleAt: staged, grant: grant, reply: done)
+        }
+        if let reply { throw HelperPolicy.refusal(fromReply: reply) { .privilegedReplaceFailed($0) } }
+    }
+
+    public func installCatalogueApp(_ bundleID: String, fromPackageAt package: String, list: SignedInstallCatalogue, grant: Data) async throws {
+        let reply = try await call(timeout: packageTimeout) { proxy, done in
+            proxy.installCatalogueApp(bundleID, fromPackageAt: package, list: list.data, signature: list.signatureText, grant: grant, reply: done)
         }
         if let reply { throw HelperPolicy.refusal(fromReply: reply) { .installerFailed($0) } }
     }

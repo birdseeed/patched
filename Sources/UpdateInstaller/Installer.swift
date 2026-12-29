@@ -124,11 +124,13 @@ public struct UpdateInstaller: Sendable {
     let adminPath: AdminUpdatePath?
     /// Whether Apple's Installer is running; injectable for checks.
     let installerRunning: @Sendable () -> Bool
-    /// The Self Service destination (~/Applications). Nil means the real one, resolved only when a fresh-install
-    /// journal is recovered; checks pass a temporary folder.
+    /// The folder fresh installs go in. Nil means the real ones (~/Applications and /Applications), resolved only when a
+    /// fresh-install journal is recovered; checks pass a temporary folder.
     let selfServiceRoot: String?
     /// Keeps Homebrew's record right for an app Homebrew installed. Nil: Homebrew is never run.
     let homebrew: HomebrewService?
+    /// The organisation's per-app policies, read just before each install.
+    let appPolicies: @Sendable () -> AppPolicies
 
     public init(locations: InstallerLocations,
                 downloader: any ArtifactDownloading = URLSessionArtifactDownloader(),
@@ -144,7 +146,9 @@ public struct UpdateInstaller: Sendable {
                 adminPath: AdminUpdatePath? = nil,
                 installerRunning: @escaping @Sendable () -> Bool = { InstallerActivity.isRunning() },
                 selfServiceRoot: String? = nil,
-                homebrew: HomebrewService? = nil) {
+                homebrew: HomebrewService? = nil,
+                appPolicies: @escaping @Sendable () -> AppPolicies = { AppPolicies.load() }) {
+        self.appPolicies = appPolicies
         self.homebrew = homebrew
         self.locations = locations; self.downloader = downloader; self.verifier = verifier
         self.runningApps = runningApps; self.uid = uid; self.teamIDReader = teamIDReader
@@ -189,7 +193,7 @@ public struct UpdateInstaller: Sendable {
                               }
                           },
                           detach: diskImageDetacher, installerRunning: installerRunning,
-                          selfServiceRoot: { [selfServiceRoot] in selfServiceRoot ?? (try? SelfServiceDestination.standard()) })
+                          selfServiceRoots: { [selfServiceRoot] in selfServiceRoot.map { [$0] } ?? SelfServiceDestination.all() })
     }
     var store: JournalStore { JournalStore(directory: locations.transactions) }
 
@@ -314,7 +318,7 @@ public struct UpdateInstaller: Sendable {
         }
         let ceiling = min(maxBytes ?? DownloadLimits.maxBytes, DownloadLimits.maxBytes)
         let expected = offer.length.map(Int64.init)
-        if let expected, expected > ceiling || expected <= 0 {
+        if let expected, expected > ceiling {
             throw InstallRefusal.tooLarge("feed length \(expected) is outside 1...\(ceiling)")
         }
         let path = directory + "/artifact." + offer.format.rawValue
@@ -363,7 +367,7 @@ public struct UpdateInstaller: Sendable {
         case .dmg:
             guard let mountPoint else { throw InstallRefusal.unpackFailed("no mount point") }
             try FileSafety.makeFreshPrivateDirectory(mountPoint)
-            try Unpacker.attachDiskImage(artifact, at: mountPoint)
+            try Unpacker.attachDiskImage(artifact, at: mountPoint, licensedCopyBudget: unpackBudget)
             var copyError: Error?
             do {
                 let chosen = try BundleSelector.select(in: mountPoint, bundleID: target.facts.bundleID)
@@ -411,8 +415,10 @@ public struct UpdateInstaller: Sendable {
         if let stagedVersion = SourceVersioning.bundleVersion(short: staged.shortVersion, build: staged.build,
                                                               against: offer.displayVersion, source: offer.source),
            stagedVersion != staged.shortVersion {
-            guard let oldShort = installed.shortVersion, SourceVersioning.numericCompare(oldShort, oldShort) != nil,
-                  installed.build.map({ SourceVersioning.numericCompare($0, $0) != nil }) ?? true,
+            guard let oldShort = installed.shortVersion.map({
+                SourceVersioning.withoutBuildLabel(SourceVersioning.withoutBracketedBuild($0, build: installed.build))
+            }), SourceVersioning.numericCompare(oldShort, oldShort) != nil,
+                  installed.build.map(SourceVersioning.withoutBuildLabel).map({ SourceVersioning.numericCompare($0, $0) != nil }) ?? true,
                   let installedVersion = SourceVersioning.bundleVersion(short: oldShort, build: installed.build,
                                                                         against: offer.displayVersion, source: offer.source) else {
                 throw InstallRefusal.notNewer("cannot compare \(InstallTarget.versionText(staged.shortVersion, staged.build)) with installed \(InstallTarget.versionText(installed.shortVersion, installed.build)) safely")
@@ -429,7 +435,10 @@ public struct UpdateInstaller: Sendable {
                SourceVersioning.numericCompare("\(oldShort).\(counter)", floor) == .orderedDescending {
                 floor = "\(oldShort).\(counter)"
             }
-            guard SourceVersioning.numericCompare(stagedVersion, floor) == .orderedDescending else {
+            // The offer has no dots to compare ("108" for 1.0 build 8), so the two apps' own versions decide.
+            let undotted = SourceVersioning.isUndotted(offer.displayVersion, short: staged.shortVersion, build: staged.build)
+            guard SourceVersioning.numericCompare(stagedVersion, floor) == .orderedDescending,
+                  !undotted || Self.newerByShortThenBuild(staged, than: installed) else {
                 throw InstallRefusal.notNewer("\(InstallTarget.versionText(staged.shortVersion, staged.build)) is not newer than installed \(InstallTarget.versionText(installed.shortVersion, installed.build))")
             }
         }
@@ -465,6 +474,15 @@ public struct UpdateInstaller: Sendable {
         case .success(false), .failure:
             throw InstallRefusal.notNewer("\(InstallTarget.versionText(staged.shortVersion, staged.build)) is not newer than installed \(InstallTarget.versionText(installed.shortVersion, installed.build))")
         }
+    }
+
+    /// Strictly newer by the short version, or by the build when the short versions are the same. Exact numbers only.
+    static func newerByShortThenBuild(_ new: BundleFacts, than old: BundleFacts) -> Bool {
+        guard let newShort = new.shortVersion, let oldShort = old.shortVersion,
+              let short = SourceVersioning.numericCompare(newShort, oldShort) else { return false }
+        if short != .orderedSame { return short == .orderedDescending }
+        guard let newBuild = new.build, let oldBuild = old.build else { return false }
+        return SourceVersioning.numericCompare(newBuild, oldBuild) == .orderedDescending
     }
 
     // MARK: Step 7: running app
@@ -633,6 +651,7 @@ public struct UpdateInstaller: Sendable {
         if outcome.app.isWrappedIOSApp {
             throw InstallRefusal.appStoreManaged("\(outcome.app.path) is an iPhone or iPad app from the App Store")
         }
+        if let policy = appPolicies().hold(for: outcome) { throw InstallRefusal.heldByOrganisation(policy.refusalDetail) }
         return try await update(appAt: outcome.app.path, offer: offer, installable: outcome.installable, options: options, admin: admin,
                                 progress: progress)
     }
@@ -907,7 +926,7 @@ public struct UpdateInstaller: Sendable {
             throw InstallRefusal.rollbackUnsupported(
                 "\(target.name) was updated by an installer package, which can install more than the app; reinstall the older version's package to go back")
         }
-        // Apple signed it, not the developer, and it would leave the App Store thinking it still owns the app.
+        // A copy from the Mac App Store belongs to the App Store, which is the only thing that may put it back.
         guard !backup.isAppStoreCopy else {
             throw InstallRefusal.appStoreManaged("the backup of \(target.name) is from the Mac App Store")
         }
@@ -916,6 +935,13 @@ public struct UpdateInstaller: Sendable {
         }
         guard backup.shortVersion != target.facts.shortVersion || backup.build != target.facts.build else {
             throw InstallRefusal.versionMismatch("backup is the same version as the installed app")
+        }
+        // After a roll back, the backup is the newer version: going forward to it is an update, so the organisation's
+        // policy decides. Going back never is.
+        if HelperPolicy.isUpgrade(newShort: backup.shortVersion, newBuild: backup.build,
+                                  oldShort: target.facts.shortVersion, oldBuild: target.facts.build),
+           let policy = appPolicies().hold(bundleID: backup.bundleID, version: backup.shortVersion ?? backup.build ?? "") {
+            throw InstallRefusal.heldByOrganisation(policy.refusalDetail)
         }
         guard backupFolder != backupFolderPath(for: target) else {
             throw InstallRefusal.versionMismatch("backup folder would be replaced by the installed version's backup")

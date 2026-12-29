@@ -121,22 +121,23 @@ func adminPath(replacer: FakeReplacer = FakeReplacer(), packages: any PackageVer
                opener: FakeOpener = FakeOpener(),
                waiter: any InstallerCompletionWaiting = VersionPollingWaiter(timeout: 1.5, interval: 0.02, stableReads: 2,
                                                                              settleInterval: 0.05, settleTimeout: 1.5),
-               session: FakeSession = FakeSession(), replacement: Bool = true, pkg: Bool = true) -> AdminUpdatePath {
-    AdminUpdatePath(replacer: replacer, packages: packages, opener: opener, waiter: waiter, session: session,
+               session: FakeSession = FakeSession(), distributions: any PackageDistributionReading = SystemPackageDistributionReader(),
+               replacement: Bool = true, pkg: Bool = true) -> AdminUpdatePath {
+    AdminUpdatePath(replacer: replacer, packages: packages, opener: opener, waiter: waiter, session: session, distributions: distributions,
                     allowsReplacement: replacement, allowsPackages: pkg)
 }
 
 /// An installer whose uid differs from the sandbox owner, so every app in it "needs admin".
 func adminInstaller(_ box: Sandbox, admin: AdminUpdatePath?, downloader: FakeDownloader = FakeDownloader(),
                     verifier: FakeVerifier = FakeVerifier(), running: FakeRunningApps = FakeRunningApps(),
-                    uid: uid_t = 4242, crashAt: TransactionJournal.Phase? = nil,
+                    uid: uid_t = 4242, crashAt: TransactionJournal.Phase? = nil, policies: AppPolicies = .none,
                     installerRunning: @escaping @Sendable () -> Bool = { false }) -> UpdateInstaller {
     UpdateInstaller(locations: box.locations, downloader: downloader, verifier: verifier, runningApps: running, uid: uid,
                     teamIDReader: fakeTeamReader,
                     hooks: TransactionHooks(afterJournalWrite: { phase in
                         if phase == crashAt { throw SimulatedCrash(phase: phase.rawValue) }
                     }),
-                    quitTimeout: 1, adminPath: admin, installerRunning: installerRunning)
+                    quitTimeout: 1, adminPath: admin, installerRunning: installerRunning, appPolicies: { policies })
 }
 
 final class Flag: @unchecked Sendable {

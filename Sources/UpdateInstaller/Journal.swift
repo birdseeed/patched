@@ -80,6 +80,8 @@ public struct TransactionJournal: Codable, Sendable, Equatable {
     public var privileged: Bool?
     /// Admin path for a `.pkg`: Apple's Installer, not Patched, changes the app.
     public var viaInstaller: Bool?
+    /// Admin path: the privileged helper, not macOS's prompt, replaced the app.
+    public var viaHelper: Bool?
     /// Admin path: the old app is a Mac App Store copy being replaced by its developer's own version
     /// (AppStoreSwap.swift), so it is verified as an App Store app, and the two may have the same version.
     public var fromAppStore: Bool?
@@ -87,8 +89,8 @@ public struct TransactionJournal: Codable, Sendable, Equatable {
     public var offer: StoredOffer?
     /// Owner (uid) of the installed bundle after a privileged replacement, as recorded for the report.
     public var installedOwner: UInt32?
-    /// Fresh installs only: the Self Service folder (~/Applications) the install was started in. Recovery refuses a
-    /// journal whose target is not directly inside it, or whose folder is not this user's Self Service folder.
+    /// Fresh installs only: the folder (~/Applications or /Applications) the install was started in. Recovery refuses a
+    /// journal whose target is not directly inside it, or whose folder is not one Patched installs new apps in.
     public var destinationRoot: String?
     public var createdAt: String
     public var updatedAt: String

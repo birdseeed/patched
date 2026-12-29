@@ -72,8 +72,13 @@ public struct SettingsView: View {
     private let adminHelper: AdminHelperController?
     /// The translation switch. Nil hides the section, as does a Mac with no Chinese among its languages.
     private let language: InterfaceLanguageSettings?
+    /// Import from MacUpdater. Nil hides the section, as does a Mac where MacUpdater was never used.
+    private let macUpdaterImport: MacUpdaterImportController?
     /// The Homebrew switches. Nil hides the section.
     private let homebrew: HomebrewSettings?
+    /// The app catalogue's switch, and whether an organisation's list replaces it. Nil hides the section.
+    private let catalogue: InstallCatalogueSettings?
+    private let organisationList: Bool
 
     public init(openAtLogin: OpenAtLoginController, notifications: NotificationStatusController,
                 automaticUpdates: AutomaticUpdateSettings,
@@ -84,8 +89,13 @@ public struct SettingsView: View {
                 backups: AppUpdatesController? = nil,
                 version: String?, openNotificationSettings: @escaping () -> Void,
                 startUninstall: (() -> Void)? = nil, adminHelper: AdminHelperController? = nil,
-                language: InterfaceLanguageSettings? = nil, homebrew: HomebrewSettings? = nil) {
+                language: InterfaceLanguageSettings? = nil, homebrew: HomebrewSettings? = nil,
+                catalogue: InstallCatalogueSettings? = nil, organisationList: Bool = false,
+                macUpdaterImport: MacUpdaterImportController? = nil) {
+        self.macUpdaterImport = macUpdaterImport
         self.homebrew = homebrew
+        self.catalogue = catalogue
+        self.organisationList = organisationList
         self.language = language
         self.adminHelper = adminHelper
         self.automaticUpdates = automaticUpdates
@@ -153,10 +163,11 @@ public struct SettingsView: View {
         .background(SettingsWindowTitle(title: pane.title))
         .onAppear {
             openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh(); macOSReminders.refresh(); backupRetention.refresh()
-            updateWait.refresh(); adminHelper?.refresh(); homebrew?.refresh()
+            updateWait.refresh(); adminHelper?.refresh(); homebrew?.refresh(); catalogue?.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             openAtLogin.refresh(); notifications.refresh(); automaticUpdates.refresh(); updateWait.refresh(); adminHelper?.refresh(); homebrew?.refresh()
+            catalogue?.refresh()
         }
     }
 
@@ -170,7 +181,9 @@ public struct SettingsView: View {
                 Text(verbatim: notifications.statusText).fixedSize(horizontal: false, vertical: true)
                 Button(action: openNotificationSettings) { Text("Open Notification Settings") }
             }
+            if let catalogue { InstallCatalogueSettingsSection(settings: catalogue, organisationList: organisationList) }
             if let language, language.isOffered { InterfaceLanguageSection(settings: language) }
+            if let macUpdaterImport, let backups { MacUpdaterSettingsSection(importer: macUpdaterImport, updates: backups) }
             if version != nil || startUninstall != nil {
                 Section {
                     if let version {
@@ -265,6 +278,7 @@ public struct SettingsView: View {
                 Text(verbatim: Self.openAppsDetailText).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let adminHelper { AdminHelperSettingsSection(controller: adminHelper) }
+            if let backups { OrganisationSettingsSection(controller: backups) }
             if let homebrew { HomebrewSettingsSection(settings: homebrew) }
             if let backups { BackupsSettingsSection(controller: backups, retention: backupRetention) }
             // The full rules (what is skipped, timing, the 24-hour wait for Patched itself) live in the FAQ.
@@ -384,7 +398,8 @@ public struct NativeClientSettingsView: View {
                      backupRetention: session.backupRetention, updateWait: session.updateWait, backups: session.appUpdates,
                      version: NativeClientSession.appVersion, openNotificationSettings: { session.openNotificationSettings() },
                      startUninstall: { Task { await UninstallFlow.system().run() } }, adminHelper: session.adminHelper, language: language,
-                     homebrew: session.homebrew)
+                     homebrew: session.homebrew, catalogue: session.installCatalogue, organisationList: session.selfService.isManaged,
+                     macUpdaterImport: session.macUpdaterImport)
             .frame(width: 640, height: 600)
     }
 }

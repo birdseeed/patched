@@ -2,7 +2,8 @@ import Foundation
 import Darwin
 import UpdateSources
 
-// Self Service fresh installs: a catalogue app that is not installed yet, into ~/Applications. This is the update
+// Fresh installs: a catalogue app that is not installed yet, into ~/Applications (an organisation's Self Service list) or
+// /Applications (Patched's own install catalogue, when this user can write there). This is the update
 // pipeline with no app to replace. Download limits, digests, unpacking, bundle selection, the signature pinned to a
 // Team ID, Gatekeeper, the journal and recovery are the same code the update path uses. What differs: the Team ID
 // (and bundle ID, when the entry gives one) comes from the catalogue entry instead of the installed app, nothing is
@@ -16,7 +17,7 @@ public struct FreshInstallReport: Sendable, Equatable {
     public let path: String
     /// "2.0 (200)", in the same wording as updates.
     public let version: String
-    /// The folder the app was installed in (~/Applications).
+    /// The folder the app was installed in.
     public let folder: String
     /// Temporary files or mounts that could not be removed (the journal is kept for `recover`).
     public var leftovers: [String] = []
@@ -27,8 +28,11 @@ public struct FreshInstallReport: Sendable, Equatable {
     }
 }
 
-/// Where Self Service installs: the current user's ~/Applications, and nowhere else in version one.
+/// Where fresh installs go. Self Service uses the current user's ~/Applications. The install catalogue uses /Applications,
+/// as dragging an app there would, or ~/Applications for a user who can't write to it.
 public enum SelfServiceDestination {
+    public static let shared = "/Applications"
+
     /// ~/Applications, with the home folder from the account database (never `$HOME`). Refused under the test tripwire,
     /// so a check can never install into the real folder: checks pass a temporary folder instead.
     public static func standard() throws -> String {
@@ -37,9 +41,18 @@ public enum SelfServiceDestination {
         return home + "/Applications"
     }
 
+    /// Where the install catalogue puts an app.
+    public static func publicCatalogue() throws -> String {
+        let own = try standard()
+        return access(shared, W_OK | X_OK) == 0 ? shared : own
+    }
+
+    /// The only folders a fresh install may be recovered in.
+    static func all() -> [String] { (try? standard()).map { [$0, shared] } ?? [] }
+
     /// Creates `root` when it is missing (mode 0700, owned by this user). Refuses a symlink anywhere in its path, something
-    /// that is not a folder, and a folder owned by someone else or not writable. An existing folder's permissions are
-    /// never changed.
+    /// that is not a folder, and a folder owned by someone else or not writable; /Applications belongs to the system. An
+    /// existing folder's permissions are never changed.
     static func prepare(_ root: String, uid: uid_t) throws {
         guard root.hasPrefix("/"), FileSafety.lexicallyNormalised(root) == root, root != "/" else {
             throw InstallRefusal.unsafePath("\(root) is not a normalised absolute path")
@@ -59,7 +72,7 @@ public enum SelfServiceDestination {
         guard let info = FileSafety.lstatInfo(root), FileSafety.isDirectory(info) else {
             throw InstallRefusal.unsafePath("\(root) is not a folder")
         }
-        guard info.st_uid == uid else { throw InstallRefusal.unsafePath("\(root) is not owned by the current user") }
+        guard info.st_uid == uid || root == shared && info.st_uid == 0 else { throw InstallRefusal.unsafePath("\(root) is not owned by the current user") }
         guard access(root, W_OK | X_OK) == 0 else { throw InstallRefusal.needsAdmin("\(root) is not writable by this user") }
     }
 
@@ -108,7 +121,8 @@ extension UpdateInstaller {
             throw InstallRefusal.notInstallable("the offer did not come from \(entry.name)'s catalogue source")
         }
         switch offer.format {
-        case .zip, .dmg: break
+        // Some addresses don't say what they serve; the download itself does.
+        case .zip, .dmg, .unknown: break
         case .pkg: throw InstallRefusal.unsupportedFormat("installer packages (pkg) are not supported by Self Service")
         default: throw InstallRefusal.unsupportedFormat(offer.format.rawValue)
         }
@@ -133,7 +147,7 @@ extension UpdateInstaller {
             id: id, kind: .freshInstall, phase: .staging, bundleID: Self.selfServiceLock, teamID: entry.teamID,
             targetPath: root + "/" + id + ".app", stagingDir: root + "/.mac-updater-" + id,
             downloadDir: locations.downloads + "/" + id,
-            mountPoint: offer.format == .dmg ? locations.downloads + "/" + id + "/mnt" : nil,
+            mountPoint: offer.format == .dmg || offer.format == .unknown ? locations.downloads + "/" + id + "/mnt" : nil,
             createdAt: now, updatedAt: now)
         initial.destinationRoot = root
         var appLock: AppLock?
@@ -178,6 +192,7 @@ extension UpdateInstaller {
     /// one verified bundle at the staged path. The destination must not exist.
     func stageFresh(artifact: String, entry: SelfServiceEntry, offer: UpdateOffer, root: String,
                     journal: inout TransactionJournal, appLock: inout AppLock?) throws -> BundleFacts {
+        let format = offer.format == .unknown ? ArtifactSniffer.format(of: artifact) : offer.format
         let downloadBytes = Int64(FileSafety.lstatInfo(artifact)?.st_size ?? 0)
         try unpackBudget.preflight(volume: journal.stagingDir, downloadBytes: downloadBytes)
         /// Records the real destination and bundle ID in the journal before the app is moved into staging under its name.
@@ -189,6 +204,10 @@ extension UpdateInstaller {
                 throw InstallRefusal.destinationExists("\(destination) already exists")
             }
             let facts = try BundleFacts.read(bundleAt: chosen)
+            // Checked on the app in the download, so an entry without a bundle ID can't pass a pin.
+            if let policy = appPolicies().stopsFirstInstall(bundleID: facts.bundleID, version: offer.displayVersion) {
+                throw InstallRefusal.heldByOrganisation(policy.refusalDetail)
+            }
             if facts.bundleID != Self.selfServiceLock {
                 appLock = try AppLock(directory: locations.transactions, bundleID: facts.bundleID)
             }
@@ -197,7 +216,7 @@ extension UpdateInstaller {
             journal.bundleID = facts.bundleID
             try engine.write(&journal)
         }
-        switch offer.format {
+        switch format {
         case .zip:
             let unpacked = journal.stagingDir + "/unpacked"
             try FileSafety.makeFreshPrivateDirectory(unpacked)
@@ -221,7 +240,7 @@ extension UpdateInstaller {
             }
             if let copyError { throw copyError }
         default:
-            throw InstallRefusal.unsupportedFormat(offer.format.rawValue)
+            throw InstallRefusal.unsupportedFormat("the download is neither a zip archive nor a disk image")
         }
         Unpacker.removeFinderData(in: journal.stagedBundlePath)
         return try verifyFresh(journal.stagedBundlePath, entry: entry, offer: offer, bundleID: journal.bundleID)
@@ -238,12 +257,25 @@ extension UpdateInstaller {
             throw InstallRefusal.bundleNotFound("staged bundle ID \(facts.bundleID) is not \(entry.bundleID ?? bundleID)")
         }
         try FileSafety.requireContainedSymlinks(staged)
-        guard SourceVersioning.matchesOffer(offer, short: facts.shortVersion, build: facts.build) else {
+        guard SourceVersioning.matchesOffer(offer, short: facts.shortVersion, build: facts.build) || Self.pinnedByHomebrew(offer) else {
             throw InstallRefusal.versionMismatch("feed offers \(InstallTarget.versionText(offer.displayVersion, offer.buildVersion)), download contains \(InstallTarget.versionText(facts.shortVersion, facts.build))")
+        }
+        // Homebrew doesn't always say which macOS an app needs. One that couldn't open here is not worth installing.
+        if let minimum = facts.minimumSystemVersion, VersionComparator.compare(HostEnvironment.current.osVersion, minimum) == .orderedAscending {
+            throw InstallRefusal.needsNewerMacOS(minimum)
         }
         try verifier.verifySignature(ofBundleAt: staged, teamID: entry.teamID)
         try verifier.assessGatekeeper(ofBundleAt: staged)
         return facts
+    }
+
+    /// Homebrew's record of a cask names the exact file by its SHA-256, which the download has already matched. The
+    /// version check exists so an older signed copy can't pass for the new one, and the digest settles that. Some
+    /// developers number the app differently from their releases (Brave's 1.101.68 calls itself 159.1.101.68), so a new
+    /// install doesn't insist on the label. Updates still do: they decide what is newer by it.
+    static func pinnedByHomebrew(_ offer: UpdateOffer) -> Bool {
+        guard case .homebrewCask = offer.source else { return false }
+        return offer.sha256 != nil
     }
 
     /// Moves the verified copy to the destination with a rename that never overwrites, then verifies it there. A copy that

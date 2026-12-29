@@ -23,7 +23,10 @@ is experimental and off by default. Both are described at the end.
    team or a key the download does not verify against is refused.
 4. **Unpacking.** Only Apple's `ditto` and `hdiutil` are used, called by full
    path with no shell. Disk images are attached read-only, never shown in Finder,
-   and a password or licence prompt fails instead of waiting. Unpacking needs free
+   and a password prompt fails instead of waiting. For an update whose image shows a
+   licence first, Patched verifies the image's checksum and opens a private copy
+   without the licence page; a fresh install of such an app is refused, because
+   nobody has met its licence yet. Unpacking needs free
    space in advance and is stopped if it grows past a size or file-count budget.
    When the download link names no format (no `.zip` or `.dmg`, as with some
    Homebrew casks), the update path without admin rights identifies it after the
@@ -63,6 +66,12 @@ two attributes from its own unpacked copy before checking it, for updates and fo
 - Sparkle EdDSA public keys shipped inside installed apps.
 - The update feeds (Sparkle, Electron, Homebrew, GitHub releases), but only to say where to
   download from. Everything they say is checked against the above.
+- Homebrew, when an app's own Sparkle or Electron feed is missing (404 or 410),
+  unreadable or not https. Whoever breaks a feed can cause this, so it never applies
+  to an app with `SUPublicEDKey`: Homebrew carries no EdDSA signature, and that app
+  stays refused. For other apps the feed proves nothing about the developer that the
+  Team ID and notarisation checks don't. Only a confirmed cask is used, never a
+  guess, and never in place of a source named in a catalogue.
 - The curated catalogue: per-app sources (Sparkle, Electron or a Homebrew cask), apps
   with no update of their own, and developer package routes. A baseline is compiled into
   Patched. At most once a day `catalogue/catalogue.json` and its `.sig` are fetched from
@@ -81,7 +90,8 @@ two attributes from its own unpacked copy before checking it, for updates and fo
   user's `catalogue.json` overrides any entry.
 - GitHub release records, for apps on the signed list `catalogue/github-apps.json` (the
   same key, expiry and serial rules as the catalogue, over a context of its own,
-  `patched-github-apps-v1`) and for repositories the user names in `catalogue.json`. Each
+  `patched-github-apps-v1`) and for repositories the user names in `catalogue.json` (by hand, or with Add Update Source…,
+  which accepts https addresses only and saves nothing until the source has answered). Each
   is a single anonymous GET to `api.github.com` (4 MB cap, no redirect to another host).
   The record must be a published release of exactly that repository, its tag a plain
   version, and the file one of that release's own under
@@ -378,6 +388,52 @@ a catalogue or release signature or the other way round, an expiry date, and a s
 only shorten a wait for an app and version it names; it never chooses what is installed or from where. Release notes
 are never read for keywords.
 
+### Release notes
+
+What's New shows text written by whoever controls a feed, a GitHub release or an App Store listing. It is never
+rendered as a web page: there is no web view and no HTML importer. `ReleaseNotesDocument` reduces HTML, Markdown or
+plain text to blocks of plain text in time proportional to its length. Scripts, styles, images and link addresses are
+dropped, and so are control characters, zero-width characters and the ones that reverse the direction of text. At
+most 64 KB is kept from a check, 512 KB is read from a page, and 20,000 characters are shown. The view uses verbatim
+text, so nothing in the notes can be clicked. The sheet says who wrote them.
+
+Notes that live on a page of their own (Sparkle's `releaseNotesLink`, or the GitHub release a download belongs to) are
+fetched only on a click on What's New: an https GET with no cookies and no identifying data, with redirects held to https, or
+to `api.github.com` for GitHub. The server learns that someone at this address read the notes, which its download
+would tell it too. Open in Browser opens only an https address, on a click. A hostile feed can write misleading words;
+it cannot make a release eligible, change what is installed or skip the wait, because notes are kept apart from every
+field that decides those.
+
+### Skipped versions
+
+Skip Version leaves one exact offer (version and build) of one app alone until its source offers anything else. It is
+the user's own choice, kept in their own preferences, and it can only stop an install: skipping, or a tampered list
+of skips, never causes one. It does hold back a security fix if that is the version skipped, so the row says when the
+version is marked critical or is on the signed security fix list. An organisation that enforces updates can set
+`AllowSkippingVersions` to `false`: Skip Version goes, and earlier skips stop applying. A roll back skips the version
+it removed.
+
+### Holding and pinning apps
+
+An organisation can stop updates to a named app with the forced managed preference `AppPolicies`. A user default is
+never read as policy. A policy can only stop an install: it chooses no source or version and skips no check. The
+installer itself refuses a held update, after the app and the command line have already left it out, and the policies
+are read again just before each install. An entry with a readable bundle ID and anything else wrong is read as a hold,
+and a list that cannot be read pauses automatic runs, because the risky outcome here is installing what the
+organisation meant to stop. A hold also keeps an app on a version with a known security problem; the guide says so and
+the status report counts it. It does not stop an app's own updater or the App Store, and a user who can replace the app
+can still do so by hand.
+
+### The status report
+
+With the forced managed preference `StatusReport` set to true, Patched writes one JSON file (mode 0600) in the user's
+own Application Support folder: counts, times, and the name, bundle ID and versions of apps with an update outstanding.
+Not the full list of installed apps, and no paths. Patched never sends it, and Settings tells the user it exists. Any
+other value of the key writes nothing and removes the file. The user can edit or delete it, so it is no evidence against
+someone who controls the account. Patched reads back only the first-outstanding and last-check times, never anything
+that affects an install. The sample MDM script runs as root over a file the user controls: it skips links, special and
+oversized files, and passes on only text that matches a plain number or a date.
+
 ### Enforced updates for open apps
 
 Off by default, only while automatic updates are on, set by the user ("Make open apps update" in Settings) or by
@@ -457,7 +513,8 @@ the last moment still wins, and the user is pointed to Updates.
   SHA-512 when the feed gives them, the unpack budget, `ditto` and `hdiutil` with the same
   options, exactly one matching app in the download, no symlinks leaving the bundle, a strict
   code signature pinned to the entry's Team ID, Gatekeeper's notarised Developer ID assessment,
-  the version the feed offered, the per-app lock, refusal while a journal is unreadable or
+  the version the feed offered (unless Homebrew's SHA-256 names the exact file: some developers label the
+  app differently from the release, and the digest already rules out an older copy), the per-app lock, refusal while a journal is unreadable or
   unfinished, and verification again after the move (signature, Team ID, bundle ID, version and
   Gatekeeper). Only zip and dmg; installer packages are refused.
 - Compared with the catalogue entry instead of the installed app: the Team ID, and the bundle ID
@@ -481,9 +538,10 @@ the existing `recover` (at launch, from Recover, and `patched recover`) finishes
 - Once a fresh install is finished or undone and cleaned up, its journal is deleted rather
   than kept: there is no backup to roll back to, and an older Patched that does not know the
   `freshInstall` kind would otherwise pause all updates over a journal it cannot read.
-- A fresh-install journal names the Self Service folder it was started in. Recovery refuses
-  one whose target is not directly in that folder, or whose folder is not this user's
-  `~/Applications`, so an edited journal cannot point recovery at an app anywhere else.
+- A fresh-install journal names the folder it was started in. Recovery refuses one whose
+  target is not directly in that folder, or whose folder is neither this user's
+  `~/Applications` nor `/Applications` (used by the app catalogue, below), so an edited
+  journal cannot point recovery at an app anywhere else.
 - Until the app in the download is identified, the journal carries a placeholder bundle ID
   whose lock the running install holds, so a concurrent `recover` leaves a live install alone.
 - Finished: nothing to undo.
@@ -494,6 +552,39 @@ kills it: the journal stays open and the result says that the copy at that path 
 not trusted and should be deleted. An older Patched cannot read a
 `freshInstall` journal; it reports it as unreadable and refuses updates until it is resolved,
 which fails safe.
+
+## App catalogue
+
+The Catalogue screen offers well-known apps from Patched's own list, `catalogue/install-catalogue.json`. It uses the
+Self Service pipeline above, with these differences.
+
+**What is trusted.** The list, because it says which developer an app must come from. It is signed with the release key
+over a context of its own, `patched-install-catalogue-v1`, so no other signed file can stand in for it, and it follows the
+catalogue's rules on expiry, serial and strict decoding (256 KB cap, 500 apps, unknown keys refused, verified again on every
+read). Unlike the update catalogue, a hostile signed list could do real harm: it could pin an app's name to another
+developer's notarised app. So each Team ID and bundle ID is read from the real app by `scripts/record-install-catalogue.sh`
+and compared with the developer's name on the certificate, never typed from memory. Every entry must have both.
+
+**What is not trusted.** Homebrew, the developer's feed and GitHub only say where to download from, as for updates. Whoever
+controls one can offer an older build signed by the same developer, as in Self Service.
+
+**Icons and descriptions** come from the same place as the list. An icon must match the SHA-256 in the signed list (128 KB
+cap) before it is decoded, so nobody but the holder of the release key chooses a picture Patched opens.
+
+**Privacy.** Nothing is requested until the screen is shown or, with the catalogue on and no organisation's
+list in its place, until the app updates another app from an
+installer package through its helper, which may need the list. Then: the list and its signature at most once a day, and each
+icon once (icons only for the screen). GitHub can see that an address asked for an icon, not who asked. Which apps are already installed is worked out on
+the Mac and never sent.
+
+**Where it installs.** `/Applications`, when the user can write there, and otherwise `~/Applications`. No admin rights are used
+or asked for, except for an app that comes as a package (see "New apps from a package"). `/Applications` may belong to root; every other rule on the folder still applies, and nothing already there is
+overwritten. Recovery accepts a fresh-install journal for those two folders only.
+
+**Organisations.** A forced `SelfServiceCatalogue`, even one that can't be read, always replaces this list: the two are never
+mixed. `InstallCatalogueEnabled` switches the list on or off and locks the setting; a value of the wrong type switches it off.
+Without that key it starts switched off on a Mac where an organisation installed Patched. This is a choice about what Patched
+offers, not a control on what people can install by other means.
 
 ## macOS updates
 
@@ -760,9 +851,11 @@ into them. Patched in turn only talks to a helper signed as `im.patched.helper` 
 and checks the protocol version first.
 
 **What a request can say.** Two paths: replace the app at `target` with the bundle at
-`staged`, or install the package at `package` for the app at `target`. Moving an app from the
-App Store has two requests of its own, with their own rules (see "Moving an app from the App Store").
-The helper believes neither path:
+`staged`, install the package at `package` for the app at `target`, or put the version at `staged`
+back at `target`. Only the last carries anything more, an administrator's approval (see "Rolling
+back through the helper"). Moving an app from the App Store has two requests of its own, with their own
+rules (see "Moving an app from the App Store"), and so has installing a new app (see "New apps from a package"). The helper
+believes neither path:
 - `target` must be written plainly as `/Applications/Name.app` or `/Applications/Folder/Name.app`
   (no `//`, `.`, `..`, hidden components or nested apps), contain no symlink, carry no immutable
   flag, have no Mac App Store receipt, and verify (strict, all architectures, nested code,
@@ -794,24 +887,57 @@ can write is checked and then used:
   accepted by Gatekeeper for install (the same parsers as the admin path), and it must say which
   version of the installed bundle ID it installs (its Distribution, or a component's PackageInfo
   `<bundle>` entry) with none of them older than the installed app; a package that names no
-  version is refused, so no downgrade can hide behind silence. Then Apple's `installer`. Package
+  version is refused, so no downgrade can hide behind silence. A package that names only itself
+  (Zoom's) is refused too, unless Patched's signed install catalogue gives that app's package
+  identifier: see "Updates from a package that names only itself". Then Apple's `installer`. Package
   scripts run as root, as they would through Apple's Installer with a password; the trust is the
   same developer's notarised signature that the app itself already carries.
 
 **What a compromised user account can do with it.** Make the helper install a genuine, notarised,
 newer release of an app that is already in /Applications, from the developer that signed the
 installed copy. It cannot install a different developer's software, an unsigned or ad-hoc app,
-anything outside /Applications, an older version (no downgrade to a known-vulnerable release),
-or run any command. On a shared Mac that means a standard user can bring system-owned apps up to
+anything outside /Applications, an older version without an administrator's password (no silent
+downgrade to a known-vulnerable release), or run any command. On a shared Mac that means a standard user can bring system-owned apps up to
 date, which is the point. Package scripts are the widest part: a developer's own signed
 package can do anything as root, exactly as when an administrator types their password into
 Apple's Installer for it.
 
+**Rolling back through the helper.** Added 25 December 2026 (`HelperRollback.swift`). A rollback is
+a downgrade, so "strictly newer" cannot protect it, and an unattended one would let anything running
+as the user undo a security update. Instead:
+1. **An administrator approves each one.** Patched shows macOS's own administrator prompt
+   (Authorization Services, `system.privilege.admin`) naming the app and version, and passes the
+   authorization's external form. Before it looks at anything else, the helper asks macOS, with no
+   interaction allowed, whether that authorization holds the right. A standard user needs an
+   administrator's name and password. The right is macOS's own: any process may define a new right
+   that does not exist yet, so one of Patched's own could be defined first with weaker rules. Patched
+   gives the authorization up, destroying its rights, as soon as the helper has answered.
+2. **Only what the helper took out.** When the helper replaces an app it writes a record to
+   `/Library/Application Support/Patched/Helper/rollback/` (root, 0700): the app's path, bundle ID
+   and Team ID, a SHA-256 over the whole old bundle (every path, file, link and run permission,
+   read from the old bundle once it is in the helper's own folder), and the code directory hash of
+   the new one. The backup the caller offers must match that digest in the helper's own copy. The
+   signature alone would not do, because nested code is checked against its developer and not its
+   version, so an older nested tool could be slipped into an otherwise genuine bundle.
+3. **Only one step, and only straight back.** The version the helper installed must still be the one
+   there; if the app has since updated itself, the rollback is refused (`rollback_not_recorded`).
+   There is one record per app, replaced by the next update and removed by going back or by a
+   package install.
+4. Every check an update gets still applies: Team ID, bundle ID, strict signature, Gatekeeper (so a
+   version whose notarisation was revoked stays out), modes and ownership, the atomic swap, and the
+   check afterwards. If that last one fails, the newer version goes back as an ordinary upgrade.
+
+Losing or failing to write a record costs only the ability to roll that version back. Versions
+replaced before this existed have no record, so Patched does not offer Roll back for them. Returning
+to the newer version afterwards is an ordinary upgrade and does not ask. The command line cannot use
+the helper, and Update All, automatic runs and recovery never roll back.
+
 **Moving an app from the App Store.** Added 25 December 2026 (`AppStoreSwap.swift`). Some developers
 offer the same app in the App Store and on their own website. **Move to Developer's Version…** in an app's
-… menu replaces the first with the second, so that Patched can update it.
-1. **One app, one person, one question.** Only that menu item starts it. Update All, automatic updates,
-   notifications and the command line cannot, and nothing suggests it. The question says what happens to
+… menu, or **Move…** on its row in Applications, replaces the first with the second, so that Patched can update it.
+1. **One app, one person, one question.** Only that menu item and that button start it. Update All,
+   automatic updates, notifications and the command line cannot. A note above the Applications list says, until
+   it is used or dismissed, how many apps can move; its button only narrows the list to them. The question says what happens to
    the app's settings, and the app is quit only if the question said it would be. It is not offered where
    an organisation manages Patched, because its app licences may come through the App Store.
 2. **Only apps on a short list**, `AppStoreSwapList.swift`, compiled into Patched and the helper, so no
@@ -823,7 +949,10 @@ offer the same app in the App Store and on their own website. **Move to Develope
    apps.
 4. **The new copy must be the developer's**: the listed bundle ID and Team ID, a Developer ID signature and
    Gatekeeper's approval, checked by Patched and again by the helper on its own copy. Its version is never
-   older. It may be the same, which nothing else the helper does allows.
+   older; where both places number their builds alike (Microsoft Office), nor is its build. It may be the
+   same, which nothing else the helper does allows. When the developer offers an installer package, it must
+   first be signed by that team and notarised. Patched then takes only the app out of it, as the person at the
+   Mac: the package is never installed, none of its scripts run, and nothing else in it is kept.
 5. **Data.** Patched never touches the app's data. Where the list says that data stays, the new copy must be
    sandboxed, have every shared container the old one has, and meet the old copy's designated requirement,
    which is how macOS decides that two copies are the same app. Otherwise the question says that the
@@ -840,9 +969,52 @@ What this adds for a compromised user account: it can swap a listed app's App St
 genuine, current, notarised one. The app then has whatever access the developer's version asks for, which can
 be more than the App Store's sandbox allows.
 
-**Not done by the helper.** Rollbacks (they are downgrades; root-owned apps still roll back only
-through macOS's prompt when `PATCHED_ENABLE_ADMIN_UPDATES=1`), Patched's own self-update, updates of App
-Store apps, fresh installs, Homebrew, and anything outside /Applications.
+**New apps from a package.** Added 25 December 2026 (`PackageFirstInstall.swift`). Some developers, Microsoft
+among them, offer their apps only as installer packages. The app catalogue can list these too. A package's scripts
+run as root, and with nothing installed yet there is no signature to compare with, so:
+1. **The pins come from the signed list, read by the helper.** Patched passes the install catalogue exactly as it was
+   signed. The helper checks the signature with the key compiled into it, the expiry date and the strict format, and takes
+   the Team ID, bundle ID and the app's place in `/Applications` from the entry. It takes none of them from the caller, and
+   an app that isn't listed with a package is refused. An organisation's own list is not signed by us and can't use this.
+2. **An administrator approves each one**, in macOS's own password prompt, by the same grant as a roll back, and the helper
+   checks it with macOS before it looks at anything else. So nothing new can be installed silently, and a standard user
+   can't add software to a shared Mac. Patched asks only once the package has passed its checks.
+3. **The package gets the checks an update's package gets**, first by Patched and then by the helper on its own copy: flat,
+   Developer ID Installer from the listed Team ID, notarised, and it must say that it installs the listed bundle ID (or, for a package that names
+   only itself, carry the package identifier in the list). Patched
+   also requires the version that was offered.
+4. **Nothing may be at the app's place already**, looked at again just before Apple's `installer` runs.
+5. **Afterwards** Patched checks the installed app: the listed bundle ID and Team ID, Gatekeeper, and a version the package
+   named. An app that fails is reported and not called installed. It is left where it is, because undoing a package isn't
+   possible. The row says beforehand that the app comes as an installer package.
+
+A package can install more than the app (Microsoft's add their own updater, for example). That is the developer's choice, as
+it is when the package is opened by hand. The command line can't install these, and updates afterwards follow the rules for
+an update's package.
+
+What this adds for a compromised user account: nothing without an administrator's password. With one, a genuine, notarised
+package by the developer our list names.
+
+**Updates from a package that names only itself.** Added 29 December 2026 (`HelperPolicy.checkUpdate`). Zoom's package gives
+its own identifier and version but never mentions the app's bundle ID, so the rule above refused every update of it.
+- **The helper reads the identifier from the signed list itself**, with the same check as a first install: the signature
+  against the key compiled into it, the expiry date and the strict format. Patched only passes the list's bytes. An
+  organisation's list, a user's own source and the command line's arguments can't give an identifier.
+- **The entry must be the installed app's**: the bundle ID and Team ID the helper read from the app on disk, and its exact
+  place in `/Applications`. The package must be signed by that team and notarised, as before.
+- **Its version still can't be older.** The version the package gives under that identifier must be no older than the
+  installed app, compared as exact numbers; an installed copy whose build is missing
+  or differs from the one in its version's brackets is refused. A package that does name the app's bundle ID is judged by that alone, and the list isn't looked at.
+- **Without a valid list, today's refusal stands**: missing, expired, altered, or without an identifier for this app.
+- **What the helper can't see beforehand** is the bundle ID of the app inside such a package, because the package doesn't say.
+  As for a first install, Patched checks the app on disk afterwards. An older signed list that hasn't expired is accepted,
+  also as for a first install.
+
+What this adds for a compromised user account: a genuine, notarised, not older package by the developer that signed the
+installed app, only where our signed list names that package.
+
+**Not done by the helper.** Rollbacks of installer packages, Patched's own self-update, updates of App
+Store apps, any other fresh install, Homebrew, and anything outside /Applications.
 
 **Proof.** The path and version rules, reply format and the installer's routing are checked with
 a fake helper (`HelperChecks.swift`). The daemon itself, the XPC requirement and SMAppService
@@ -904,7 +1076,8 @@ update" still applies, up to and including the verified staged app. Then:
    checked. If that fails too, nothing is deleted: the journal stays, and the
    message says where the backup is and how to put it back by hand.
 
-Rollback of an admin-owned app uses the same steps. Immutable, append-only and
+Rollback of an admin-owned app uses the same steps (with the helper on, see "Rolling back through
+the helper"). Immutable, append-only and
 SIP-restricted files are refused even with admin rights.
 
 **Installer packages (`.pkg`).** Package scripts run as root under Apple's

@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-/// Test seam for `UserCatalogue.setIgnored`: observes each step in order, can fail a named step, and runs code between
+/// Test seam for edits to `catalogue.json` (`UserCatalogue.setIgnored` and the others here): observes each step in order, can fail a named step, and runs code between
 /// the read and the commit (so a test can race a second edit or a manual change). Production uses the defaults.
 @_spi(Testing) public struct CatalogueEditHooks: Sendable {
     public var event: @Sendable (String) -> Void = { _ in }
@@ -16,15 +16,11 @@ extension UserCatalogue {
     /// What an ignore edit did.
     public enum IgnoreEdit: Sendable, Equatable { case added, removed, unchanged }
 
-    /// Adds (`ignored`) or removes the catalogue's ignore entry for one bundle ID, and nothing else.
-    ///
-    /// The whole read, change and write is one step under an exclusive lock on `catalogue.json.lock` beside the file
-    /// (a second edit is refused while it is held). Everything is done relative to one held descriptor of the parent
-    /// folder, which must be a real folder owned by the user, never a symlink. The file must parse strictly, else the
-    /// edit is refused and the file left alone. Just before committing it is read again, and if it is no longer exactly
-    /// what was parsed (a manual edit, say) the edit is refused too. Every other entry is carried over unchanged, and
-    /// an app that has a `source` entry is never touched. The result goes to a new 0600 file renamed over the
-    /// catalogue, and the folder is synced after the rename.
+    /// What a source edit did.
+    public enum SourceEdit: Sendable, Equatable { case added, replaced, removed, unchanged }
+
+    /// Adds (`ignored`) or removes the catalogue's ignore entry for one bundle ID, and nothing else. An app that has a
+    /// `source` entry is never touched. See `edit` for how the file is changed.
     @discardableResult
     public static func setIgnored(_ ignored: Bool, bundleID: String, at url: URL) throws -> IgnoreEdit {
         try setIgnored(ignored, bundleID: bundleID, at: url, hooks: CatalogueEditHooks())
@@ -33,11 +29,65 @@ extension UserCatalogue {
     @_spi(Testing) @discardableResult
     public static func setIgnored(_ ignored: Bool, bundleID: String, at url: URL, hooks: CatalogueEditHooks) throws -> IgnoreEdit {
         guard !bundleID.isEmpty else { throw CatalogueError(message: "an app without a bundle ID cannot be ignored") }
+        let changed = try edit(at: url, creates: ignored, hooks: hooks) { current in
+            switch current.entries[bundleID] {
+            case .ignore?: return ignored ? [:] : [bundleID: nil]
+            case .source?: throw CatalogueError(message: "\(bundleID) has a source entry in catalogue.json; edit the file by hand")
+            case nil: return ignored ? [bundleID: .ignore] : [:]
+            }
+        }
+        return changed ? (ignored ? .added : .removed) : .unchanged
+    }
+
+    /// Sets the app's update source, replacing one it already has, or removes it (`source` nil). An app that is ignored
+    /// is never touched, and only sources the file can describe in full are accepted. See `edit`.
+    @discardableResult
+    public static func setSource(_ source: UpdateSource?, bundleID: String, at url: URL) throws -> SourceEdit {
+        guard !bundleID.isEmpty else { throw CatalogueError(message: "an app without a bundle ID cannot have a source") }
+        var had = false
+        let changed = try edit(at: url, creates: source != nil, hooks: CatalogueEditHooks()) { current in
+            switch current.entries[bundleID] {
+            case .ignore?: throw CatalogueError(message: "\(bundleID) is ignored in catalogue.json, so it was not given a source")
+            case .source(let old)?:
+                had = true
+                return old == source ? [:] : [bundleID: source.map(Entry.source)]
+            case nil: return source.map { [bundleID: .source($0)] } ?? [:]
+            }
+        }
+        guard changed else { return .unchanged }
+        return source == nil ? .removed : (had ? .replaced : .added)
+    }
+
+    /// An entry as `decode` reads it back.
+    private static func object(_ entry: Entry, bundleID: String) throws -> [String: Any] {
+        guard case .source(let source) = entry else { return ["bundleID": bundleID, "ignore": true] }
+        let value: [String: String]
+        switch source {
+        case .sparkle(let feed): value = ["sparkle": feed.absoluteString]
+        case .electron(let feed): value = ["electron": feed.absoluteString]
+        case .homebrewCask(let token): value = ["homebrewCask": token]
+        case .githubRelease(let repository, nil): value = ["github": repository.description]
+        case .githubRelease, .appStore: throw CatalogueError(message: "catalogue.json cannot hold this source")
+        }
+        return ["bundleID": bundleID, "source": value]
+    }
+
+    /// Changes the entries `change` names (nil removes one) and nothing else. Returns whether anything was written.
+    ///
+    /// The whole read, change and write is one step under an exclusive lock on `catalogue.json.lock` beside the file
+    /// (a second edit is refused while it is held). Everything is done relative to one held descriptor of the parent
+    /// folder, which must be a real folder owned by the user, never a symlink. The file must parse strictly, else the
+    /// edit is refused and the file left alone. Just before committing it is read again, and if it is no longer exactly
+    /// what was parsed (a manual edit, say) the edit is refused too. Every other entry is carried over unchanged. The
+    /// result goes to a new 0600 file renamed over the catalogue, and the folder is synced after the rename.
+    /// `creates`: the edit can add an entry, so a missing folder or file is made for it.
+    private static func edit(at url: URL, creates: Bool, hooks: CatalogueEditHooks,
+                             change: (UserCatalogue) throws -> [String: Entry?]) throws -> Bool {
         let parent = url.deletingLastPathComponent().path, name = url.lastPathComponent
         var probe = stat()
         if lstat(parent, &probe) != 0 {
             guard errno == ENOENT else { throw CatalogueError(message: "\(parent): cannot be inspected") }
-            if !ignored { return .unchanged }
+            if !creates { return false }
             do { try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]) }
             catch { throw CatalogueError(message: "\(parent): could not be created") }
         }
@@ -73,31 +123,35 @@ extension UserCatalogue {
         hooks.event("read")
         var apps: [[String: Any]] = []
         var version: Any = 1
+        var before = UserCatalogue.empty
         if let existing {
-            let parsed: UserCatalogue
-            do { parsed = try decode(existing) } catch let error as CatalogueError {
+            do { before = try decode(existing) } catch let error as CatalogueError {
                 throw CatalogueError(message: "\(url.path): \(error.message), so it was not changed")
-            }
-            switch parsed.entries[bundleID] {
-            case .ignore?:
-                if ignored { return .unchanged }
-            case .source?:
-                throw CatalogueError(message: "\(bundleID) has a source entry in catalogue.json; edit the file by hand")
-            case nil:
-                if !ignored { return .unchanged }
             }
             // `decode` accepted it, so these casts hold.
             let root = try JSONSerialization.jsonObject(with: existing) as? [String: Any] ?? [:]
             version = root["version"] ?? 1
             apps = (root["apps"] as? [[String: Any]]) ?? []
-        } else if !ignored { return .unchanged }
+        }
+        let changes = try change(before)
+        if changes.isEmpty { return false }
 
-        if ignored { apps.append(["bundleID": bundleID, "ignore": true]) }
-        else { apps.removeAll { ($0["bundleID"] as? String) == bundleID } }
+        var expected = before.entries
+        for (bundleID, entry) in changes.sorted(by: { $0.key < $1.key }) {
+            let index = apps.firstIndex { ($0["bundleID"] as? String) == bundleID }
+            if let entry {
+                expected[bundleID] = entry
+                let object = try object(entry, bundleID: bundleID)
+                if let index { apps[index] = object } else { apps.append(object) }
+            } else {
+                expected[bundleID] = nil
+                if let index { apps.remove(at: index) }
+            }
+        }
         let output = try JSONSerialization.data(withJSONObject: ["version": version, "apps": apps] as [String: Any],
                                                 options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        // What is about to be written must itself load, and mean exactly one entry more or fewer.
-        guard try decode(output).entries[bundleID] == (ignored ? .ignore : nil) else {
+        // What is about to be written must itself load, and mean exactly the change asked for.
+        guard try decode(output).entries == expected else {
             throw CatalogueError(message: "internal error: the edited catalogue did not read back, so nothing was written")
         }
         hooks.afterRead()
@@ -140,7 +194,7 @@ extension UserCatalogue {
             throw CatalogueError(message: "\(url.path) was replaced, but the folder could not be synced, so the change may not survive a power cut")
         }
         hooks.event("fsync-dir")
-        return ignored ? .added : .removed
+        return true
     }
 
     /// nil when the file does not exist. Never follows a symlink; the file must be a regular file of yours within the size cap.

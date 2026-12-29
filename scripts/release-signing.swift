@@ -7,6 +7,7 @@
 //   release-signing sign-security-fixes <json> <sig-out>         the same, for the security fix list
 //   release-signing verify-security-fixes <json> <sig> <pubkey>  the same, for the security fix list
 //   release-signing sign-github-apps / verify-github-apps        the same, for the list of apps released on GitHub
+//   release-signing sign-install-catalogue / verify-install-catalogue  the same, for the install catalogue
 //   release-signing public-key                   private key on stdin, its public key on stdout
 //   release-signing generate-test-key            a new throwaway private key on stdout (checks only)
 //
@@ -15,7 +16,8 @@
 // A catalogue signature covers "patched-catalogue-v1\n" followed by the file's bytes (CuratedCatalogue.signingContext),
 // so it can never pass as a release signature, nor a release signature as a catalogue one. A security fix list
 // signature covers "patched-security-fixes-v1\n" (SecurityFixList.signingContext) in the same way, and a GitHub app
-// list signature "patched-github-apps-v1\n" (GitHubAppList.signingContext).
+// list signature "patched-github-apps-v1\n" (GitHubAppList.signingContext). The install catalogue's covers
+// "patched-install-catalogue-v1\n" (InstallCatalogue.signingContext).
 import Foundation
 import CryptoKit
 import Darwin
@@ -47,19 +49,21 @@ func readArchive(_ path: String) -> Data {
 let catalogueContext = Data("patched-catalogue-v1\n".utf8)
 let securityFixesContext = Data("patched-security-fixes-v1\n".utf8)
 let githubAppsContext = Data("patched-github-apps-v1\n".utf8)
+let installCatalogueContext = Data("patched-install-catalogue-v1\n".utf8)
 /// The context a command signs or verifies with: none for a release archive.
 func context(_ command: String) -> Data {
     switch command {
     case "sign-catalogue", "verify-catalogue": return catalogueContext
     case "sign-security-fixes", "verify-security-fixes": return securityFixesContext
     case "sign-github-apps", "verify-github-apps": return githubAppsContext
+    case "sign-install-catalogue", "verify-install-catalogue": return installCatalogueContext
     default: return Data()
     }
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 switch arguments.first {
-case "sign"?, "sign-catalogue"?, "sign-security-fixes"?, "sign-github-apps"?:
+case "sign"?, "sign-catalogue"?, "sign-security-fixes"?, "sign-github-apps"?, "sign-install-catalogue"?:
     let isJSON = arguments[0] != "sign"
     guard arguments.count == 3 else { fail(isJSON ? "usage: \(arguments[0]) <json> <sig-out>" : "usage: sign <zip> <sig-out>", 2) }
     let key = readPrivateKey()
@@ -70,7 +74,7 @@ case "sign"?, "sign-catalogue"?, "sign-security-fixes"?, "sign-github-apps"?:
     guard fd >= 0 else { fail("cannot create \(arguments[2])") }
     let written = line.withUnsafeBytes { write(fd, $0.baseAddress!, $0.count) }
     guard written == line.count, fsync(fd) == 0, close(fd) == 0 else { fail("cannot write \(arguments[2])") }
-case "verify"?, "verify-catalogue"?, "verify-security-fixes"?, "verify-github-apps"?:
+case "verify"?, "verify-catalogue"?, "verify-security-fixes"?, "verify-github-apps"?, "verify-install-catalogue"?:
     guard arguments.count == 4 else { fail("usage: \(arguments[0]) <file> <sig> <public-key-base64>", 2) }
     guard let keyBytes = Data(base64Encoded: arguments[3]), keyBytes.count == 32,
           let publicKey = try? Curve25519.Signing.PublicKey(rawRepresentation: keyBytes) else { fail("malformed public key") }
@@ -94,5 +98,5 @@ case "generate-test-key"?:
     guard arguments.count == 1 else { fail("usage: generate-test-key", 2) }
     print(Curve25519.Signing.PrivateKey().rawRepresentation.base64EncodedString())
 default:
-    fail("usage: release-signing sign|verify|sign-catalogue|verify-catalogue|sign-security-fixes|verify-security-fixes|sign-github-apps|verify-github-apps|public-key|generate-test-key", 2)
+    fail("usage: release-signing sign|verify|sign-catalogue|verify-catalogue|sign-security-fixes|verify-security-fixes|sign-github-apps|verify-github-apps|sign-install-catalogue|verify-install-catalogue|public-key|generate-test-key", 2)
 }

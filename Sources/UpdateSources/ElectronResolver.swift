@@ -13,13 +13,15 @@ struct MiniYAML {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed == "---" { continue }
             let indented = line.first == " " || line.first == "\t"
-            if !indented {
+            // YAML also allows a list's items at the same level as its key.
+            let item = trimmed == "-" || trimmed.hasPrefix("- ")
+            if !indented, !(inFiles && item) {
                 inFiles = false
                 guard let (key, value) = Self.pair(trimmed) else { continue }
                 if key == "files", value.isEmpty { inFiles = true } else if !value.isEmpty { scalars[key] = value }
             } else if inFiles {
                 var body = trimmed
-                if body.hasPrefix("- ") || body == "-" {
+                if item {
                     files.append([:]); body = String(body.dropFirst()).trimmingCharacters(in: .whitespaces)
                 }
                 if !files.isEmpty, let (key, value) = Self.pair(body) { files[files.count - 1][key] = value }

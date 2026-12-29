@@ -4,7 +4,8 @@ How to put Patched on Macs you manage with Jamf Pro, Microsoft Intune or another
 opens by itself, updates apps on a schedule you choose and never asks anyone for a password.
 
 It is the same Patched everyone else uses. There is no server and no account: your MDM installs
-the app and two profiles, and Patched sends no reports to anyone.
+the app and two profiles. Patched itself sends no reports to anyone. If you want to see how up to
+date your Macs are, it can write a [status report](#reporting) that your own MDM collects.
 
 You need Macs with Apple silicon running macOS 13 or later, enrolled in an MDM. macOS accepts the
 permissions profile only from an MDM, so opening that file by hand on a Mac does not work.
@@ -17,6 +18,7 @@ permissions profile only from an MDM, so opening that file by hand on a Mac does
 | [patched-settings.mobileconfig](patched-settings.mobileconfig) | How and when Patched updates apps. Change the values to suit you. |
 | [patched-self-service.mobileconfig](patched-self-service.mobileconfig) | Optional: apps people can install for themselves. Replace the example with your own list. |
 | [patched-jamf-schema.json](patched-jamf-schema.json) | The same settings as a form in Jamf Pro, instead of the settings and Self Service profiles. |
+| [patched-status.sh](patched-status.sh) | Optional: a script for your MDM that reads each Mac's status report. |
 
 Send the profiles before the app, so Patched already has its settings and permissions the first
 time it opens.
@@ -31,19 +33,102 @@ people using the Mac, and Settings says so. Leave a key out and people choose fo
 | `AutomaticUpdatesEnabled` | Boolean | `true` | Installs app updates once a day. |
 | `AutomaticUpdatesTime` | String, `HH:mm` | `12:30` | When the daily run happens. If the Mac was asleep, it runs within 6 hours of this time, on the same day. Patched does not wake a Mac, so choose a time when Macs are in use. |
 | `AppUpdateWaitDays` | Integer, 0 to 30 | `3` | Days to wait after Patched first sees a new version, so a bad release can be withdrawn first. Known security fixes don't wait. |
+| `AllowSkippingVersions` | Boolean | `true` | Lets people skip one version of an app until the next one. `false` removes the choice, and versions already skipped are offered again. |
+| `AppPolicies` | Array | Empty | Apps to hold where they are or pin to a highest version. See [Holding or pinning an app](#holding-or-pinning-an-app). |
 | `OpenAppDeferrals` | Integer, 0 to 10 | `3` | How many times someone can put off an update to an app they have open. After that Patched counts down, asks the app to quit, updates it and reopens it. It never force quits. `0` skips open apps. |
 | `OpenAppCountdownMinutes` | Integer, 1 to 60 | `10` | Length of that countdown. |
 | `AdminHelperEnabled` | Boolean | `true` | Lets Patched update apps owned by the system, which is how most MDMs install them, for people who are not administrators. |
 | `HomebrewRecords` | Boolean | `true` | After updating an app that was installed with Homebrew, Patched tells Homebrew, so it doesn't offer the same update again. |
 | `HomebrewPackages` | Boolean | `false` | Lists updates for Homebrew's command-line packages. Patched can't check a developer's signature on those, and never updates them automatically. |
 | `AutomaticSelfUpdatesEnabled` | Boolean | `true` | Updates Patched itself. It has no effect on a copy your MDM installed; see [Updating Patched](#updating-patched). |
+| `StatusReport` | Boolean | `true` | Writes a file on each Mac listing the apps that need updates. See [Reporting](#reporting). |
 | `setupCompleted` | Boolean | `true` | Skips the setup steps Patched shows the first time it opens. |
+| `InstallCatalogueEnabled` | Boolean | `false` | Shows Patched's own catalogue of well-known apps that people can install. Your `SelfServiceCatalogue` replaces it when you set one. Without this key it is off on a Mac where you install Patched, but people can turn it on. |
 | `SelfServiceCatalogue` | Array | Firefox | The apps offered on the Available screen. Each entry is described under "Self Service" in the [main README](../../README.md). |
 
 **Rolling updates out in stages.** Make a copy of the settings profile for each group of Macs with
 a different `AppUpdateWaitDays`, for example 0 for IT, 3 for a pilot group and 7 for everyone else.
 Give each copy its own `PayloadIdentifier` and `PayloadUUID` values (`uuidgen` makes one), and make
 sure each Mac gets only one copy.
+
+## Holding or pinning an app
+
+`AppPolicies` is a list with one entry for each app you want to control:
+
+```xml
+<key>AppPolicies</key>
+<array>
+  <dict>
+    <key>BundleID</key><string>com.example.editor</string>
+    <key>Action</key><string>pin</string>
+    <key>MaxVersion</key><string>15</string>
+    <key>Reason</key><string>Our plug-ins don't work with version 16 yet.</string>
+  </dict>
+  <dict>
+    <key>BundleID</key><string>com.example.scanner</string>
+    <key>Action</key><string>hold</string>
+  </dict>
+</array>
+```
+
+| Key | What it does |
+| --- | --- |
+| `BundleID` | Which app. |
+| `Action` | `hold` stops Patched updating the app at all. `pin` lets it update as far as `MaxVersion`. |
+| `MaxVersion` | For `pin` only. `15` allows every 15.x and stops at 16. `15.2` allows every 15.2.x and stops at 15.3. |
+| `Reason` | Optional. Shown beside the app, so people know why. |
+
+- A hold or pin stops **every** way of updating the app with Patched, including Update All, the
+  daily run and the `patched` command. People can't override it.
+- **It stops security fixes too.** Check your list now and then, and take entries out when you no
+  longer need them.
+- It controls Patched only. An app can still update itself, and the App Store can still update its
+  own apps.
+- A pin also stops a first install from Self Service above that version. A hold doesn't.
+- If something is wrong with an entry but its `BundleID` can be read, Patched holds that app. If the
+  whole list can't be read, the daily run stops until it is fixed and Patched quits no open app by
+  itself, but people can still update apps themselves.
+- It has no effect on Patched itself. Use `AutomaticSelfUpdatesEnabled` for that.
+
+## Reporting
+
+With `StatusReport` on, Patched writes `status-report.json` in the person's
+`~/Library/Application Support/Patched` folder after each check and update in the app. The `patched`
+command doesn't change it. Your MDM reads it
+with [patched-status.sh](patched-status.sh). Nothing leaves the Mac any other way, and Settings
+tells the people using the Mac that you can see which of their apps need updates.
+
+The report has the number of apps checked, waiting, held, skipped and failed, the last check and the last
+run, and any problem with your `AppPolicies`. It names only the apps with an update outstanding, not
+everything installed, and holds no file paths.
+
+Open the script, set `FIELD` to the value you want and `MDM` to `jamf` or `intune`, and add one copy
+for each value:
+
+| `FIELD` | Prints | Data type |
+| --- | --- | --- |
+| `summary` | `3 outstanding, 1 security, 1 held, last checked 2026-12-25 10:30:00 UTC` | String |
+| `outstanding` | Apps with an update that isn't installed | Integer |
+| `security` | How many of those are known security fixes | Integer |
+| `oldest-days` | Days since the longest outstanding one was first seen | Integer |
+| `last-check` | When Patched last checked, in UTC | Date |
+
+- **Jamf Pro:** Settings > Computer Management > Extension Attributes, choose **New**, set the input
+  type to **Script** and paste it in. You can then build a smart group on the result, for example
+  Macs with more than 0 security fixes outstanding.
+- **Microsoft Intune:** Devices > macOS > Custom attributes, add the script and choose the data type
+  from the table.
+
+Before you rely on it:
+
+- The report is as fresh as Patched's last check. If someone hasn't opened Patched, there is no
+  report: `summary` says `No report` and the other values are blank. Use `last-check` to find Macs
+  that have gone quiet.
+- The file belongs to the person using the Mac, who could change it. Treat it as information, not
+  as proof for an audit.
+- On a Mac several people use, the script reads the newest report.
+- `patched status` shows the same information on the Mac, and `patched status --json` prints the
+  report itself.
 
 ## The app
 
@@ -112,6 +197,8 @@ shows people that a new version is out.
   and "On" for apps owned by the system.
 - `/Applications/Patched.app/Contents/Helpers/patched catalogue list` checks the Self Service list
   and explains anything wrong with an entry.
+- `/Applications/Patched.app/Contents/Helpers/patched status` does the same for the apps you hold or
+  pin, and shows the status report.
 
 ## If Patched's Team ID ever changes
 
@@ -121,6 +208,6 @@ permissions profile. Send that profile before the new app.
 
 ## What has been tested
 
-The profiles, the form and this guide are checked against the app's own code for every release.
+The profiles, the form, the script and this guide are checked against the app's own code for every release.
 They have not yet been tried in a live Jamf Pro or Intune account. If something here doesn't match
 what you see, please [open an issue](https://github.com/birdseeed/patched/issues).

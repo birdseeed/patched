@@ -181,6 +181,12 @@ public enum SourceVersioning {
     /// is the offered version. Any other build keeps the short, so build counters ("2.0" build 4512 against cask
     /// "2.0.1") are still offered updates, unless the cask's last component happens to equal the counter. The
     /// installer refuses a staged build lower than an installed bare build counter on the same short.
+    ///
+    /// Appex Indexer style: short "1.0", build "8", cask "108". See `isUndotted`. Only the exact version is recognised: how
+    /// much of "109" is the build can't be known, so any other offer keeps the short.
+    ///
+    /// LM Studio and RStudio style: short "0.4.32+3", cask "0.4.32,3". What follows a plus sign is a build label that
+    /// has no part in the order (as in SemVer), so against an all-numeric offer the version is what comes before it.
     public static func bundleVersion(short: String?, build: String?, against offered: String, source: UpdateSource) -> String? {
         guard case .homebrewCask = source, let short, let build else { return short }
         // Zoom style: short "7.2.5 (90525)", build "7.2.5.90525", cask "7.2.5.90525". The short carries the build
@@ -189,6 +195,8 @@ public enum SourceVersioning {
         if let joined = bracketedBuild(short), let j = numericParts(joined), let b = numericParts(build), j == b {
             return build
         }
+        if isUndotted(offered, short: short, build: build) { return offered }
+        if numericParts(offered) != nil, case let plain = withoutBuildLabel(short), plain != short { return plain }
         guard let s = numericParts(short), let b = numericParts(build), let o = numericParts(offered) else { return short }
         // Microsoft Office style: short "16.115.1" or "16.115", build "16.115.26111533", cask "16.115.26110837".
         // Build and offer have the same shape, differ at most in a date-like last component of 8+ digits, and
@@ -213,6 +221,28 @@ public enum SourceVersioning {
         }
         if b == o { return build }
         guard o.count >= s.count + 2, b.count >= o.count else { return short }
+        return build
+    }
+
+    /// "0.4.32+3" -> "0.4.32", when what comes before the plus sign is an all-numeric dotted version. Unchanged otherwise.
+    public static func withoutBuildLabel(_ version: String) -> String {
+        guard let plus = version.firstIndex(of: "+"), numericParts(String(version[..<plus])) != nil else { return version }
+        return String(version[..<plus])
+    }
+
+    /// True when `offered` is a whole number of at least 3 digits that is the dotted `short` without its dots,
+    /// followed by the whole-number `build` ("1.0" build "8" as "108").
+    public static func isUndotted(_ offered: String, short: String?, build: String?) -> Bool {
+        guard offered.count >= 3, offered.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let short, short.contains("."), let digits = dottedDigits(short),
+              let build, !build.isEmpty, build.allSatisfy({ $0.isASCII && $0.isNumber }) else { return false }
+        return digits + build == offered
+    }
+
+    /// Zoom style: short "7.2.5 (90525)" with build "7.2.5.90525" -> that build, the whole version without brackets.
+    /// Any other short, or a build that doesn't match what is in the brackets, is returned unchanged.
+    public static func withoutBracketedBuild(_ short: String, build: String?) -> String {
+        guard let build, let joined = bracketedBuild(short), let j = numericParts(joined), j == numericParts(build) else { return short }
         return build
     }
 

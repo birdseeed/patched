@@ -34,13 +34,15 @@ public protocol AppUpdateInstalling: Sendable {
     /// The folder the backups live in, for Show in Finder. nil when the state folders are unavailable.
     var backupsFolder: String? { get }
     /// Replaces an App Store copy with its developer's own version, for a person's choice of that one app.
-    func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool) async throws -> AppUpdateReport
+    func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool,
+                          progress: UpdateProgressHandler?) async throws -> AppUpdateReport
 }
 
 extension AppUpdateInstalling {
     public func resolveSettledUnfinished() async -> AppRecoveryResult { AppRecoveryResult(entries: []) }
     /// Installers that cannot move an App Store app refuse to.
-    public func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool) async throws -> AppUpdateReport {
+    public func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool,
+                                 progress: UpdateProgressHandler?) async throws -> AppUpdateReport {
         throw InstallRefusal.adminReplaceUnavailable("this installer cannot move App Store apps")
     }
     /// Installers without backups report none and delete nothing.
@@ -170,6 +172,12 @@ public typealias AppUpdateCatalogueProbe = @Sendable () -> String?
 /// Adds (`ignored` true) or removes the catalogue's ignore entry for a bundle ID. Throws a `CatalogueError` with a
 /// message for the user when the catalogue cannot be changed safely.
 public typealias AppUpdateCatalogueEdit = @Sendable (_ bundleID: String, _ ignored: Bool) throws -> Void
+/// The update sources the user's own catalogue names, by bundle ID. Empty when it cannot be read.
+public typealias AppUpdateSourcesRead = @Sendable () -> [String: UpdateSource]
+/// Rescans one app on disk and checks it against one source, without saving anything; nil when the app is gone.
+public typealias AppUpdateSourceTrial = @Sendable (_ path: String, _ source: UpdateSource) async throws -> AppCheckOutcome?
+/// Sets the user's own update source for a bundle ID, or removes it (nil). Throws as `AppUpdateCatalogueEdit` does.
+public typealias AppUpdateSourceEdit = @Sendable (_ bundleID: String, _ source: UpdateSource?) throws -> Void
 /// Rescans one app on disk and returns the checker's reasoning for it (`patched check --explain`); nil when the app
 /// is no longer there. Used only by a click on Report Missing App.
 public typealias AppUpdateExplain = @Sendable (String) async throws -> [String]?
@@ -202,11 +210,16 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
         case noSource
         /// An update exists but the Mac App Store owns installing it. Patched only points the user there.
         case appStoreUpdate
+        /// The user skipped the version on offer (see `SkippedVersions`), so nothing installs, counts or announces it.
+        case skipped
         case refused(String)
         /// A rollback changed the installed version; a fresh check is needed.
         case needsRecheck
+        /// An update exists, but the organisation holds this app or pins it below that version (`hold`). Its own status,
+        /// so every place that offers, counts, announces or installs updates leaves it alone.
+        case held
     }
-    public enum Activity: Equatable, Sendable { case idle, checking, updating, rollingBack }
+    public enum Activity: Equatable, Sendable { case idle, checking, updating, rollingBack, moving }
     /// How an update would be installed. Anything but `standard` exists only with admin updates switched on.
     public enum Privilege: Equatable, Sendable {
         case standard
@@ -279,8 +292,13 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     /// The update on offer is new, and Update All and automatic updates leave it alone until then (see
     /// `AppUpdateWait`). The row's own Update Now still installs it. nil: it does not wait.
     public internal(set) var waitingUntil: Date?
+    /// The organisation's policy that stops the update on offer. Set exactly when `status` is `.held`.
+    public internal(set) var hold: AppPolicy?
+    public var isHeld: Bool { status == .held }
     /// The update skips the wait: the developer marks it critical, or it is a known security fix.
     public internal(set) var fastLane: AppUpdateFastLane?
+    /// A skipped version that is marked critical or fixes a security problem.
+    public internal(set) var skippedSecurityFix = false
     /// An update Update All and automatic updates are still waiting to install.
     public var isWaiting: Bool { waitingUntil != nil && status == .updateAvailable }
     /// "New version. Update All and automatic updates wait until 12 Dec, 14:36. …" for a waiting row.
@@ -372,6 +390,7 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
     }
     /// Short note for lists where the row is not a plain installable update.
     public var kindNote: String? {
+        if isHeld { return String(localized: "Held") }
         if isAppStoreUpdate { return String(localized: "App Store") }
         if status == .packageUnsupported { return String(localized: "Installer package") }
         if status == .notInstallable {
@@ -427,11 +446,15 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
             return String(localized: "Update found, but Patched can't confirm where it comes from, so it won't install it. Update it from the app itself.")
         case .packageUnsupported: return String(localized: "Installer package updates are turned off")
         case .appStoreUpdate: return String(localized: "Update in the App Store")
+        case .skipped: return String(localized: "Skipping \(latestVersion ?? "?"). Patched will offer the next version.")
         case .noSource:
             if let selfUpdateVersion, outcome?.noSourceReason == .thisApp { return String(localized: "Update to \(selfUpdateVersion)") }
             return outcome?.noSourceReason?.rowLabel ?? String(localized: "No update source")
         case .refused(let message): return String(localized: "Can't check: \(message)")
         case .needsRecheck: return String(localized: "Check again to refresh.")
+        case .held:
+            guard let version = hold?.maxVersionText else { return String(localized: "Held by your organisation") }
+            return String(localized: "Your organisation allows updates up to version \(version)")
         }
     }
 }
@@ -643,6 +666,30 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
 
 // MARK: Controller
 
+/// The three ways the controller reaches the user's own update sources. Absent in fixtures that don't need them.
+public struct UpdateSourceEditing: Sendable {
+    let read: AppUpdateSourcesRead
+    let trial: AppUpdateSourceTrial
+    let edit: AppUpdateSourceEdit
+    public init(read: @escaping AppUpdateSourcesRead, trial: @escaping AppUpdateSourceTrial, edit: @escaping AppUpdateSourceEdit) {
+        self.read = read; self.trial = trial; self.edit = edit
+    }
+}
+
+/// The open "Add Update Source" sheet.
+public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
+    public let id = UUID()
+    /// The app's row.
+    let path: String
+    let bundleID: String
+    public let name: String
+    /// The source the user gave this app earlier.
+    public let current: UpdateSource?
+    /// Looking the pasted source up, or saving.
+    public internal(set) var isBusy = false
+    public internal(set) var problem: String?
+}
+
 /// Runs the same pipeline as the command line (scan, check, install) behind the Updates screen.
 /// Construction does no work. Checks run off the main actor, one at a time; installs, rollbacks and
 /// recovery run one at a time too. Updates always go through the installer's installable-enforcing API
@@ -669,6 +716,11 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// may be hidden once ignored). Cleared by the next successful edit or by dismissing it.
     @Published public private(set) var ignoreEditFailure: String?
     public func dismissIgnoreEditFailure() { ignoreEditFailure = nil }
+    /// The user's own update sources (`catalogue.json`), as last read.
+    @Published public private(set) var userSources: [String: UpdateSource] = [:]
+    @Published public private(set) var sourceSheet: UpdateSourceSheet?
+    /// nil: update sources can't be edited (fixtures).
+    @_spi(Testing) public var sourceEditing: UpdateSourceEditing?
     /// Reports why the state folders are unusable, once they have been resolved (nil before, and when fine).
     var setupProbe: @Sendable () -> String? = { nil }
     @Published public private(set) var unfinishedCount = 0
@@ -687,6 +739,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     @Published public private(set) var pendingUpgrade: AppUpgradeConfirmation?
     /// The question, or the result, of moving an app from the App Store or back (AppStoreMove.swift).
     @Published public private(set) var appStorePrompt: AppStoreMovePrompt?
+    /// The app whose move the sheet is showing. nil when nothing is moving, or once Hide was pressed; the move goes on.
+    @Published public private(set) var appStoreMoveShown: String?
     /// nil (fixtures, `inert()`): moving is never offered.
     public var appStoreMoves: AppStoreMoveSupport?
     /// Apple's Installer is open; the view shows "Finish the installation in Apple's Installer, then press Done".
@@ -751,12 +805,20 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     public var backupRetention: BackupRetentionSettings?
     /// "Wait before installing new versions". nil (fixtures, `inert()`): nothing waits, as before the setting existed.
     public var updateWait: AppUpdateWaitSettings?
+    /// The versions the user skipped. nil (fixtures, `inert()`): Skip isn't offered and nothing is skipped.
+    public var skippedVersions: SkippedVersions?
     /// The clock the wait is measured on. Tests replace it.
     @_spi(Testing) public var updateWaitNow: () -> Date = { Date() }
     /// Patched's signed list of security fixes, read once per check. nil: none (fixtures, and under the test tripwire).
     @_spi(Testing) public var securityFixes: (any SecurityFixProviding)?
     /// The list the last check read. Empty until then.
     @_spi(Testing) public private(set) var securityFixList: SecurityFixList = .empty
+    /// Reads the organisation's per-app policies. Fixtures have none; `live()` reads the managed preference.
+    @_spi(Testing) public var readAppPolicies: () -> AppPolicies = { .none }
+    /// The policies the rows were last built with. Read again at every check and just before every install.
+    @Published public private(set) var appPolicies: AppPolicies = .none
+    /// Writes the report an organisation's MDM can collect. nil (fixtures, `inert()`): nothing is written.
+    public var statusReporter: StatusReporter?
     /// What the backups folder holds, as last read by `refreshBackupUsage()`. nil until first read.
     @Published public private(set) var backupUsage: BackupUsage?
     /// Why the last Delete Backups left something behind. nil after a clean delete.
@@ -818,6 +880,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// Opens the App Store (Open in App Store, Update All). Only an explicit click reaches it; the scheduler never
     /// does. Nothing opens unless a production opener is set (`live()` sets one; fixtures keep the inert default).
     @_spi(Testing) public var urlOpener: any ExternalURLOpening = InertURLOpener()
+    /// The release notes a click on What's New opened.
+    public let releaseNotes = ReleaseNotesPresenter()
     /// Whether this app (bundle ID, path) is running right now. Read only when a confirmed quit-and-update starts, to
     /// explain why the app is still open while the update downloads. `live()` asks the workspace.
     @_spi(Testing) public var appIsRunning: @MainActor (String, String) -> Bool = { _, _ in false }
@@ -872,8 +936,16 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         // The privileged helper is part of the admin path whenever this build can have one; it is used only while
         // it is registered, approved and wanted (read at each use).
         let helper = XPCPrivilegedHelper()
-        let installer = LazyInstaller(state, admin: AdminUpdatePath.system(replacement: adminUpdates, packages: packageUpdates,
-                                                                            helper: helper), fetcher: fetcher)
+        // For an app whose package names only itself. With the catalogue switched off, or replaced by
+        // an organisation's own list, nothing is downloaded, and only a copy kept from before can be used.
+        let installCatalogue = InstallCatalogueProvider(fetcher: fetcher)
+        let installer = LazyInstaller(state, admin: AdminUpdatePath.system(replacement: adminUpdates, packages: packageUpdates, helper: helper,
+                                                                           packageList: { bundleID in
+            let isOn = await MainActor.run { InstallCatalogueSettings.system().isOn }
+            var shown = isOn
+            if case .notManaged = SelfServiceCatalogue.load() {} else { shown = false }
+            return await installCatalogue.signedList(identifyingPackageOf: bundleID, fetching: shown)
+        }), fetcher: fetcher)
         // Read the catalogue from the state folder actually in use (as the CLI does), so the app and
         // the CLI never apply different ignore rules while a migration is held back.
         @Sendable func catalogueURL() -> URL {
@@ -901,8 +973,25 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                 try UserCatalogue.setIgnored(ignored, bundleID: bundleID, at: catalogueURL())
             },
             installer: installer, adminUpdates: adminUpdates, packageUpdates: packageUpdates)
+        controller.sourceEditing = UpdateSourceEditing(
+            read: {
+                ((try? UserCatalogue.load(from: catalogueURL()))?.entries ?? [:]).compactMapValues {
+                    if case .source(let source) = $0 { return source }
+                    return nil
+                }
+            },
+            trial: { path, source in
+                guard let scanned = await rescan(path), let bundleID = scanned.app.bundleID else { return nil }
+                let only = UserCatalogue(entries: [bundleID: .source(source)])
+                return await UpdateChecker(fetcher: fetcher, caskIndex: index, catalogue: only, githubReleases: githubReleases).checkOne(scanned.app)
+            },
+            edit: { bundleID, source in
+                if explicitCatalogue == nil, state.locations == nil { try RealStateTripwire.check("default catalogue.json") }
+                try UserCatalogue.setSource(source, bundleID: bundleID, at: catalogueURL())
+            })
         controller.helperActive = { helper.isActive }
         controller.appStoreMoves = .live()
+        controller.readAppPolicies = { AppPolicies.load() }
         controller.setupProbe = { state.problem }
         controller.installerState = state
         controller.urlOpener = WorkspaceURLOpener()
@@ -1004,7 +1093,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     }
     /// Why an automatic run must wait: work in progress, installing blocked (a broken catalogue or an unreadable
     /// journal), or a confirmation the user has not answered (a "quit and update" question or Patched's own update).
-    var automaticRunMustWait: Bool { automaticRunWaitReason != nil }
+    @_spi(Testing) public var automaticRunMustWait: Bool { automaticRunWaitReason != nil }
     /// The reason behind `automaticRunMustWait`, in plain English, for the history. nil: the run may start.
     var automaticRunWaitReason: String? {
         if case .confirming = selfInstall { return String(localized: "a question about updating Patched was waiting for an answer") }
@@ -1013,6 +1102,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         if !unreadableJournals.isEmpty { return String(localized: "an unfinished update record can't be read, so installing was paused") }
         if pendingQuit != nil || deferredQuit != nil { return String(localized: "a question about an open app was waiting for an answer") }
         if pendingUpgrade != nil { return String(localized: "a question about a major upgrade was waiting for an answer") }
+        // Nobody can tell which apps the organisation meant to hold, so nothing installs unattended.
+        if readAppPolicies().unreadable { return String(localized: "your organisation's app policies can't be read") }
         return nil
     }
     /// The same identity as `AvailableUpdate.key`, for an outcome freshly rechecked.
@@ -1107,6 +1198,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             let icons = Dictionary(scanned.map { ($0.app.path, $0.icon) }, uniquingKeysWith: { first, _ in first })
             let previous = Dictionary(self.rowsBeforeCheck.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
             var refusedOnNetwork = 0, networked = 0
+            self.refreshAppPolicies()
             self.rows = outcomes.sorted { Self.ordered($0.app.name, $1.app.name) }.map { outcome in
                 if case .noSource = outcome.result {} else { networked += 1 }
                 // Only "couldn't reach the server" counts: an HTTP error (a moved or broken feed) is shown as it is.
@@ -1114,7 +1206,12 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                     refusedOnNetwork += 1
                     // One offline check must not erase what an earlier check found out.
                     if let old = previous[outcome.app.path], Self.keepsPreviousStatus(old, over: outcome) {
+                        // Its offer stands, but a policy may have come or gone since.
                         var kept = old
+                        if let offered = old.outcome, self.appPolicies.hold(for: offered) != old.hold {
+                            kept = self.makeRow(offered, icon: old.icon)
+                            kept.rollbackVersion = old.rollbackVersion; kept.rollbackUnsupported = old.rollbackUnsupported
+                        }
                         kept.activity = .idle; kept.recheckNote = AppUpdateRow.offlineRecheckNote
                         return kept
                     }
@@ -1137,6 +1234,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             // Only a successful check may release a queued Update All, and only after the install-blocking
             // state (catalogue, journals) has been refreshed.
             self.releaseQueuedUpdateAll()
+            // A check that mostly couldn't reach the network says little, so the last good report stays.
+            if self.lastCheckMostlyOffline { self.statusReporter?.removeUnlessOn() } else { self.writeStatusReport(checkedAt: self.lastCheckedAt) }
             self.onSuccessfulCheckSettled?()
         }
     }
@@ -1466,6 +1565,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         launch {
             let step = await self.performUpdate(path: id, quit: false, interactive: true, admin: admin, cancellable: true,
                                                 allowUpgrade: allowUpgrade)
+            self.countAgain()
             // The app was open and the user is being asked whether to quit it: nothing has happened yet, so nothing is
             // recorded. The confirmed run records itself; Cancel leaves no entry, as the user chose not to update.
             if step == .skippedRunning, self.deferredQuit?.action == .update, self.deferredQuit?.path == id {
@@ -1499,7 +1599,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             switch p { case .downloading: return 0; case .verifying: return 1; case .installing: return 2 }
         }
         mutate(path) { row in
-            guard row.activity == .updating, row.progress.map({ rank($0) <= rank(progress) }) ?? true else { return }
+            guard row.activity == .updating || row.activity == .moving, row.progress.map({ rank($0) <= rank(progress) }) ?? true else { return }
             row.progress = progress
         }
     }
@@ -1540,7 +1640,8 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         let storeAtStart = automatic ? 0 : scopedAppStoreCount(keys)
         let trigger: HistoryRun.Trigger = automatic ? .scheduled : .updateAll
         // New versions this run leaves for later, named in its history line (not for a notification's narrower run).
-        let waitingNote = keys == nil ? Self.waitingNote(rows.filter(\.isWaiting).count) : nil
+        let left = keys == nil ? [Self.waitingNote(rows.filter(\.isWaiting).count), Self.heldNote(rows.filter(\.isHeld).count)].compactMap { $0 } : []
+        let waitingNote = left.isEmpty ? nil : left.joined(separator: SummaryPunctuation.comma)
         // A scheduled run with nothing it may install is still a run: "Checked 12 apps, all up to date".
         if automatic, paths.isEmpty, !isWorking, phase == .idle, !installBlocked {
             recordRun(beginRun(), trigger: .scheduled, items: [], note: waitingNote)
@@ -1800,6 +1901,9 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
 
     public func dismissAppStorePrompt() { appStorePrompt = nil }
 
+    /// Puts the sheet away while the move carries on; the row still says how it is going, and the result is shown at the end.
+    public func hideAppStoreMove() { appStoreMoveShown = nil }
+
     /// Acts only if the question is still about the current state of the same row.
     public func confirmAppStorePrompt(_ prompt: AppStoreMovePrompt) {
         appStorePrompt = nil
@@ -1816,21 +1920,26 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             }
         case .move(let swap):
             guard canMoveFromAppStore(row), appStoreMove(row) == swap else { return }
+            // Set together with the question's end, so that the sheet stays up and turns into the progress.
+            appStoreMoveShown = row.path
             let start = beginRun()
             var finished: AppStoreMovePrompt?
             launch {
                 finished = await self.performAppStoreMove(swap, row: row, quit: prompt.quits, start: start)
-            } then: { self.appStorePrompt = finished }
+            } then: { self.appStorePrompt = finished; self.appStoreMoveShown = nil }
         }
     }
 
     private func performAppStoreMove(_ swap: AppStoreSwap, row: AppUpdateRow, quit: Bool, start: RunStart) async -> AppStoreMovePrompt {
         let path = row.path
-        mutate(path) { $0.activity = .updating; $0.result = nil }
+        mutate(path) { $0.activity = .moving; $0.result = nil; $0.progress = nil; $0.quitsWhenReady = quit }
+        let progress: UpdateProgressHandler = { [weak self] step in
+            Task { @MainActor in self?.applyProgress(step, to: path) }
+        }
         let step: StepResult
         let prompt: AppStoreMovePrompt
         do {
-            let report = try await installer.moveFromAppStore(swap, appAt: path, quitIfRunning: quit)
+            let report = try await installer.moveFromAppStore(swap, appAt: path, quitIfRunning: quit, progress: progress)
             if let bundleID = row.bundleID { appStoreMoves?.store.moved.insert(bundleID) }
             let text = Self.reportText(name: row.name, report)
             mutate(path) {
@@ -1843,16 +1952,17 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             prompt = .notice(path: path, title: String(localized: "\(row.name) has moved"),
                              message: swap.data != .signInAgain
                                 ? String(localized: "Patched now keeps \(row.name) up to date.")
-                                : String(localized: "Patched now keeps \(row.name) up to date. Open it and sign in to carry on."))
+                                : String(localized: "Patched now keeps \(row.name) up to date. Open it and sign in to carry on."),
+                             tone: .success)
         } catch {
             let text = Self.moveFailure(name: row.name, error)
             mutate(path) { $0.result = .init(kind: .failure, text: text) }
             stepInfo[path] = StepInfo(detail: (error as? InstallRefusal).map { "\($0.code): \($0.message)" } ?? "\(error)")
             step = .failed
-            prompt = .notice(path: path, title: String(localized: "\(row.name) wasn't moved"), message: text)
+            prompt = .notice(path: path, title: String(localized: "\(row.name) wasn't moved"), message: text, tone: .problem)
         }
         recordRun(start, trigger: .singleApp, items: [historyItem(path: path, before: row, step)])
-        mutate(path) { $0.activity = .idle }
+        mutate(path) { $0.activity = .idle; $0.progress = nil; $0.quitsWhenReady = false }
         return prompt
     }
 
@@ -1906,6 +2016,133 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             }
         }
     }
+    /// Hides several apps as one operation, then calls `finished` with the names of any that couldn't be. False when it
+    /// can't start now.
+    @discardableResult
+    func ignore(ids: [String], finished: @escaping @MainActor (_ failed: [String]) -> Void) -> Bool {
+        let wanted = ids.compactMap { row(id: $0) }.filter(canIgnore)
+        guard let edit = editCatalogue, !wanted.isEmpty, wanted.count == ids.count else { return false }
+        var failed: [String] = []
+        launch({
+            for target in wanted {
+                guard let bundleID = target.bundleID else { continue }
+                let copies = self.rows.filter { $0.bundleID == bundleID }
+                do {
+                    try await Self.background { try edit(bundleID, true) }
+                    // Nothing is looked up for a hidden app, so its row needs no new check.
+                    for copy in copies {
+                        guard let app = copy.outcome?.app else { await self.refreshRow(copy.id); continue }
+                        self.replace(self.makeRow(AppCheckOutcome(app: app, teamID: nil, source: nil, lowConfidence: false, installable: false,
+                                                                  result: .noSource, noSourceReason: .ignored,
+                                                                  homebrewToken: copy.homebrewToken), icon: copy.icon))
+                    }
+                } catch {
+                    failed.append(target.name)
+                    // An edit can be committed and still fail its last step.
+                    for copy in copies { await self.refreshRow(copy.id) }
+                }
+            }
+            self.summary = Self.checkSummary(self.rows)
+        }, then: { finished(failed) })
+        return true
+    }
+
+    // MARK: Update sources
+
+    /// Rows whose menu has Add (or Change) Update Source: the user gave the app a source earlier, or Patched found none,
+    /// only one it can't install from, or one that doesn't work. Never Patched itself, a hidden app or an App Store app.
+    public func offersSourceEdit(_ row: AppUpdateRow) -> Bool {
+        guard sourceEditing != nil, let bundleID = row.bundleID, !row.isPatchedItself, !row.isIgnored,
+              row.outcome?.app.isAppStore != true else { return false }
+        if userSources[bundleID] != nil { return true }
+        switch row.status {
+        case .noSource: return row.outcome?.noSourceReason == .noPublicFeed
+        case .notInstallable, .refused: return true
+        default: return false
+        }
+    }
+    public func hasUserSource(_ row: AppUpdateRow) -> Bool { row.bundleID.map { userSources[$0] != nil } ?? false }
+    public func canEditSource(_ row: AppUpdateRow) -> Bool {
+        offersSourceEdit(row) && canEditIgnore(row) && sourceSheet == nil
+    }
+
+    public func editSource(id: String) {
+        guard let row = row(id: id), canEditSource(row), let bundleID = row.bundleID else { return }
+        sourceSheet = UpdateSourceSheet(path: row.path, bundleID: bundleID, name: row.name, current: userSources[bundleID])
+    }
+    /// Closes the sheet. A lookup still running saves nothing.
+    public func cancelSourceEdit() { sourceSheet = nil }
+
+    /// Looks the pasted source up for this app, and saves it only if it answers with a release Patched can compare.
+    public func saveSource(_ pasted: String) {
+        guard let editing = sourceEditing, let sheet = sourceSheet, !sheet.isBusy, canStartSourceEdit(sheet) else { return }
+        let source: UpdateSource
+        switch UpdateSourceInput.parse(pasted) {
+        case .success(let parsed): source = parsed
+        case .failure(let problem): sourceSheet?.problem = Self.text(problem); return
+        }
+        sourceSheet?.isBusy = true; sourceSheet?.problem = nil
+        launch {
+            var problem: String?
+            do {
+                let outcome = try await Self.background { try await editing.trial(sheet.path, source) }
+                if let outcome, outcome.app.bundleID == sheet.bundleID {
+                    if case .refused(let reason) = outcome.result { problem = Self.text(refused: reason) }
+                } else {
+                    problem = String(localized: "\(sheet.name) has changed since the last check. Check again.")
+                }
+            } catch { problem = Self.catalogueMessage(error) }
+            guard self.sourceSheet?.id == sheet.id else { return }      // closed while it was looked up
+            if let problem {
+                self.sourceSheet?.isBusy = false; self.sourceSheet?.problem = problem
+                return
+            }
+            await self.commitSource(source, sheet: sheet, editing: editing)
+        }
+    }
+
+    /// Goes back to whatever Patched finds for the app by itself.
+    public func removeSource() {
+        guard let editing = sourceEditing, let sheet = sourceSheet, !sheet.isBusy, sheet.current != nil, canStartSourceEdit(sheet) else { return }
+        sourceSheet?.isBusy = true; sourceSheet?.problem = nil
+        launch { await self.commitSource(nil, sheet: sheet, editing: editing) }
+    }
+
+    /// Something may have started (a scheduled check, say) since the sheet opened.
+    private func canStartSourceEdit(_ sheet: UpdateSourceSheet) -> Bool {
+        guard phase == .idle, !isWorking, catalogueError == nil else {
+            sourceSheet?.problem = String(localized: "Patched is busy. Try again in a moment.")
+            return false
+        }
+        return true
+    }
+
+    private func commitSource(_ source: UpdateSource?, sheet: UpdateSourceSheet, editing: UpdateSourceEditing) async {
+        var failure: String?
+        do { try await Self.background { try editing.edit(sheet.bundleID, source) } }
+        catch { failure = (error as? CatalogueError)?.message ?? "\(error)" }
+        // As for Hide: every copy shares the entry, and an edit can be committed and still fail its last step.
+        for copy in rows.filter({ $0.bundleID == sheet.bundleID }).map(\.id) { await refreshRow(copy) }
+        guard sourceSheet?.id == sheet.id else { return }
+        if let failure {
+            sourceSheet?.isBusy = false
+            sourceSheet?.problem = String(localized: "Couldn't save the update source: \(failure)")
+        } else { sourceSheet = nil }
+    }
+
+    nonisolated static func text(refused reason: RefusalReason) -> String {
+        if case .network("HTTP 404") = reason { return String(localized: "Nothing was found at that address.") }
+        return String(localized: "That didn't work: \(PlainCheckText.text(reason))")
+    }
+    nonisolated static func text(_ problem: UpdateSourceInput.Problem) -> String {
+        switch problem {
+        case .empty: return String(localized: "Paste an address first.")
+        case .insecure: return String(localized: "That address starts with http. Patched only uses https addresses.")
+        case .notARepository: return String(localized: "That isn't a GitHub repository. Paste its address, such as https://github.com/owner/name.")
+        case .unreadable: return String(localized: "Patched can't read that address. Paste a Sparkle feed address or a GitHub repository.")
+        }
+    }
+
     private var openTask: Task<Void, Never>?
 
     /// A click on an admin-required row's Open <app>: opens that app at its installed path so the user can
@@ -1946,7 +2183,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// macOS's prompt; a user-replaceable one never prompts.
     public func rollBack(id: String) {
         guard let row = row(id: id), canRollBack(row) else { return }
-        launch { await self.performRollback(path: id, quit: false) }
+        launch { await self.performRollback(path: id, quit: false); self.countAgain() }
     }
 
     /// Whether a click on this row's Update may pass admin consent: only for the part that is switched on.
@@ -1978,11 +2215,12 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             launch {
                 let step = await self.performUpdate(path: pending.path, quit: true, interactive: false, admin: admin, cancellable: true,
                                                     allowUpgrade: pending.allowUpgrade)
+                self.countAgain()
                 self.recordRun(start, trigger: .singleApp, items: [self.historyItem(path: pending.path, before: row, step)])
             }
         case .rollback:
             guard let row = row(id: pending.path), canRollBack(row), row.installedVersion == pending.installedVersion else { return }
-            launch { await self.performRollback(path: pending.path, quit: true) }
+            launch { await self.performRollback(path: pending.path, quit: true); self.countAgain() }
         case .recover:
             launch { await self.performRecover(quit: true) }
         case .updateOpen:
@@ -2058,6 +2296,10 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// Re-reads backups, unfinished and unreadable journals, and whether the catalogue can be loaded.
     public func refreshInstallerState() async {
         let installer = installer, probe = probeCatalogue
+        if let read = sourceEditing?.read {
+            let sources = await Self.background { read() }
+            if sources != userSources { userSources = sources }
+        }
         let state = await Self.background { (installer.unfinishedTransactionCount(), installer.allBackups(),
                                               installer.unreadableJournalPaths(), probe()) }
         unfinishedCount = state.0
@@ -2169,6 +2411,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             // Offered only now that confirming can actually run.
             self.pendingQuit = self.deferredQuit
             self.deferredQuit = nil
+            self.writeStatusReport(checkedAt: nil)
             then?()
         }
     }
@@ -2252,9 +2495,20 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                 markStale(path, String(localized: "\(shown.name) is no longer at this location. Check again."))
                 return .failed
             }
+            // A policy that arrived since the last check counts too.
+            refreshAppPolicies()
+            if appPolicies.hold(for: fresh) != nil {
+                var row = makeRow(fresh, icon: shown.icon)
+                row.rollbackVersion = shown.rollbackVersion
+                row.rollbackUnsupported = shown.rollbackUnsupported
+                row.result = .init(kind: .info, text: PlainRefusalText.text(name: shown.name, .heldByOrganisation("")))
+                replace(row)
+                return .changed
+            }
             // A notification-scoped run installs only the very offer that was advertised.
             let inScope = onlyKeys.map { keys in Self.updateKey(fresh).map(keys.contains) ?? false } ?? true
-            guard case .updateAvailable = fresh.result, fresh.installable, inScope, allowUpgrade || fresh.majorUpgrade == nil else {
+            guard case .updateAvailable = fresh.result, fresh.installable, inScope, allowUpgrade || fresh.majorUpgrade == nil,
+                  skippedVersions?.isSkipped(fresh) != true else {
                 var row = makeRow(fresh, icon: shown.icon)
                 row.rollbackVersion = shown.rollbackVersion
                 row.rollbackUnsupported = shown.rollbackUnsupported
@@ -2396,16 +2650,20 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         let updatesFound: Int
         /// Apps whose last check failed, so "all up to date" is never claimed for them.
         var notChecked = 0
+        /// Versions the user skipped, so "all up to date" is never claimed for those apps either.
+        var skipped = 0
     }
 
     func beginRun() -> RunStart {
         // Every update on offer counts as found, as in the menu, including ones Patched cannot install itself.
         let found = rows.filter {
             $0.status == .updateAvailable || $0.status == .appStoreUpdate || $0.status == .packageUnsupported || $0.status == .notInstallable
+                || $0.status == .held
         }.count
         let failed = rows.filter { if case .refused = $0.status { return true }; return false }.count
         let checked = rows.filter { $0.status != .pending && $0.status != .needsRecheck }.count - failed
-        return RunStart(at: historyNow(), appsChecked: checked, updatesFound: found, notChecked: failed)
+        return RunStart(at: historyNow(), appsChecked: checked, updatesFound: found, notChecked: failed,
+                        skipped: rows.filter(\.isSkipped).count)
     }
 
     /// Records a finished run and makes it the menu's last run. Does nothing without a store.
@@ -2417,6 +2675,10 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             let missed = start.notChecked == 1 ? String(localized: "couldn't check 1 app")
                                                : String(localized: "couldn't check \(start.notChecked) apps")
             note = [note, missed].compactMap { $0 }.joined(separator: SummaryPunctuation.comma)
+        }
+        // Only where the line would otherwise say everything is up to date.
+        if items.isEmpty, start.updatesFound == 0, outcome == nil, let skipped = Self.skippedNote(start.skipped) {
+            note = [note, skipped].compactMap { $0 }.joined(separator: SummaryPunctuation.comma)
         }
         let run = HistoryRun(startedAt: start.at, finishedAt: max(start.at, historyNow()), trigger: trigger,
                              appsChecked: start.appsChecked, updatesFound: start.updatesFound, outcome: outcome, note: note, items: items)
@@ -2481,6 +2743,7 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
                 $0.result = .init(kind: .success, text: Self.reportText(name: row.name, report))
             }
             await refreshRow(path)
+            skipRolledBack(path, from: report.fromVersion)
             mutate(path) { $0.activity = .idle }
         } catch let refusal as InstallRefusal {
             if case .appRunning = refusal, !quit {
@@ -2581,9 +2844,16 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
             rows[index].rollbackUnsupported = usable?.installedByPackage == true
             rows[index].rollbackVersion = usable.flatMap {
                 // An App Store copy goes back through the App Store, never from its backup.
-                $0.installedByPackage == true || $0.isAppStoreCopy ? nil : Self.versionText(short: $0.shortVersion, build: $0.build)
+                $0.installedByPackage == true || $0.isAppStoreCopy || !canPutBack($0, at: row.path) ? nil : Self.versionText(short: $0.shortVersion, build: $0.build)
             }
         }
+    }
+
+    /// An app owned by the system goes back only through the admin helper, which only knows the versions it replaced
+    /// itself, or through macOS's prompt when that is switched on.
+    private func canPutBack(_ record: BackupRecord, at path: String) -> Bool {
+        guard !adminUpdatesEnabled, likelyNeedsAdmin(path) else { return true }
+        return record.replacedByHelper == true && helperActive()
     }
 
     nonisolated static func catalogueMessage(_ error: Error) -> String {
@@ -2633,8 +2903,75 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         var row = Self.makeRow(outcome, icon: icon, adminUpdates: adminUpdatesEnabled, packageUpdates: packageUpdatesEnabled,
                                needsAdmin: needsAdminPaths.contains(outcome.app.path), helper: helperActive())
         if outcome.noSourceReason == .thisApp { row.selfUpdateVersion = selfUpdate?.version }
+        // Before the wait: a held update has none.
+        if let policy = appPolicies.hold(for: outcome) {
+            row.status = .held; row.hold = policy
+            // Nothing is offered, so nothing is said about how it would install.
+            row.privilege = .standard; row.needsManualAdmin = false
+        }
         applyUpdateWait(&row, now: updateWaitNow())
+        applySkip(&row)
         return row
+    }
+
+    /// Marks a row whose version on offer the user skipped. An organisation's hold comes first.
+    private func applySkip(_ row: inout AppUpdateRow) {
+        guard row.hasUpdateToShow, !row.isHeld, let outcome = row.outcome, case .updateAvailable(let offer) = outcome.result,
+              skippedVersions?.isSkipped(outcome) == true else { return }
+        row.status = .skipped; row.privilege = .standard; row.needsManualAdmin = false
+        row.waitingUntil = nil; row.fastLane = nil
+        row.skippedSecurityFix = offer.critical || securityFixList.isSecurityFix(
+            bundleID: outcome.app.bundleID, installed: outcome.app.shortVersion, offered: offer.displayVersion)
+    }
+
+    /// A click on Skip Version: leaves the version on offer alone until the source offers another.
+    public func skipVersion(id: String) {
+        guard let row = row(id: id), offersSkip(row), canChangeSkip(row), let outcome = row.outcome else { return }
+        skippedVersions?.skip(outcome)
+        skipsChanged(for: row)
+    }
+    /// A click on Stop Skipping: offers the version again straight away.
+    public func stopSkipping(id: String) {
+        guard let row = row(id: id), row.isSkipped, canChangeSkip(row), let outcome = row.outcome else { return }
+        skippedVersions?.stopSkipping(outcome)
+        skipsChanged(for: row)
+    }
+
+    /// Works out the rows of every copy of an app again from what the last check found. Nothing is looked up.
+    private func skipsChanged(for changed: AppUpdateRow) {
+        for old in rows where old.id == changed.id || (old.bundleID != nil && old.bundleID == changed.bundleID) {
+            guard let outcome = old.outcome else { continue }
+            var row = makeRow(outcome, icon: old.icon)
+            row.rollbackVersion = old.rollbackVersion; row.rollbackUnsupported = old.rollbackUnsupported
+            row.recheckNote = old.recheckNote
+            replace(row)
+        }
+        summary = Self.checkSummary(rows)
+        writeStatusReport(checkedAt: nil)
+    }
+
+    /// After a roll back: skips the version that was removed, if that is what the app is offered again.
+    private func skipRolledBack(_ path: String, from removed: String) {
+        guard let row = row(id: path), offersSkip(row), let outcome = row.outcome, let skippedVersions else { return }
+        let result = row.result
+        guard case .skipped = skippedVersions.skipRolledBack(outcome, from: removed, isHeld: row.isHeld) else { return }
+        skipsChanged(for: row)
+        mutate(path) { $0.result = result }
+    }
+
+    /// The policies in force now, for Settings.
+    var organisationPolicies: AppPolicies { readAppPolicies() }
+
+    private func refreshAppPolicies() {
+        let now = readAppPolicies()
+        if now != appPolicies { appPolicies = now }
+    }
+
+    /// Writes the MDM status report from the current rows, or removes it when the organisation doesn't ask for one.
+    /// `checkedAt`: a check just finished; nil: an install or roll back did, and the last check time stays.
+    private func writeStatusReport(checkedAt: Date?) {
+        guard let statusReporter, hasChecked else { return }
+        statusReporter.write(rows: rows, checkedAt: checkedAt, lastRun: lastRun, policies: appPolicies, fixes: securityFixList)
     }
 
     /// Sets the row's wait and fast lane. Only an update Update All could install waits; the sighting is recorded
@@ -2660,6 +2997,15 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         case 0: return nil
         case 1: return String(localized: "1 new version waiting")
         default: return String(localized: "\(count) new versions waiting")
+        }
+    }
+
+    /// "1 held by your organisation" for a run's history line; nil for none.
+    nonisolated static func heldNote(_ count: Int) -> String? {
+        switch count {
+        case 0: return nil
+        case 1: return String(localized: "1 held by your organisation")
+        default: return String(localized: "\(count) held by your organisation")
         }
     }
 
@@ -2735,10 +3081,15 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
     /// and the app on disk is still the version it was checked at.
     nonisolated static func keepsPreviousStatus(_ old: AppUpdateRow, over outcome: AppCheckOutcome) -> Bool {
         switch old.status {
-        case .upToDate, .updateAvailable, .notInstallable, .packageUnsupported, .appStoreUpdate: break
+        case .upToDate, .updateAvailable, .notInstallable, .packageUnsupported, .appStoreUpdate, .held, .skipped: break
         case .pending, .noSource, .refused, .needsRecheck: return false
         }
         return old.installedVersion == versionText(short: outcome.app.shortVersion, build: outcome.app.build)
+    }
+
+    /// After one app was updated or rolled back: the line above the list counts what is on offer now.
+    private func countAgain() {
+        if hasChecked { summary = Self.checkSummary(rows) }
     }
 
     nonisolated static func checkSummary(_ rows: [AppUpdateRow]) -> String {
@@ -2746,6 +3097,9 @@ enum AppCheckRunOutcome: Equatable { case succeeded, failed, cancelled }
         if rows.isEmpty { return String(localized: "No applications found.") }
         let updates = rows.filter { $0.status == .updateAvailable || $0.status == .packageUnsupported || $0.status == .notInstallable
             || $0.status == .appStoreUpdate }.count
+        if let skipped = skippedNote(rows.filter(\.isSkipped).count) {
+            return String(localized: "\(rows.count) apps checked, \(updates) with updates available, \(skipped).")
+        }
         return String(localized: "\(rows.count) apps checked, \(updates) with updates available.")
     }
 
@@ -2866,9 +3220,11 @@ struct LazyInstaller: AppUpdateInstalling {
     func rollBack(appAt path: String, quitIfRunning: Bool, admin: AdminInteraction?) async throws -> AppUpdateReport {
         try await real().rollBack(appAt: path, quitIfRunning: quitIfRunning, admin: admin)
     }
-    func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool) async throws -> AppUpdateReport {
+    func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool,
+                          progress: UpdateProgressHandler?) async throws -> AppUpdateReport {
         guard let fetcher else { throw InstallRefusal.adminReplaceUnavailable("no way to look up the developer's version") }
-        return AppUpdateReport(try await real().moveFromAppStore(swap, appAt: path, quitIfRunning: quitIfRunning, fetcher: fetcher))
+        return AppUpdateReport(try await real().moveFromAppStore(swap, appAt: path, quitIfRunning: quitIfRunning, fetcher: fetcher,
+                                                                  progress: progress))
     }
     func recoverUnfinished(quitIfRunning: Bool) async -> AppRecoveryResult {
         guard let installer = try? real() else { return AppRecoveryResult(entries: []) }

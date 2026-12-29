@@ -116,19 +116,70 @@ public enum Unpacker {
 
     /// Attaches read-only, unbrowsed, with verification on and stdin closed so a licence agreement or
     /// password prompt fails instead of hanging. On any failure the image is detached before returning.
-    public static func attachDiskImage(_ image: String, at mountPoint: String) throws {
-        let result = ProcessRunner.run("/usr/bin/hdiutil",
+    ///
+    /// Some developers' images show a licence before they open. With `licensedCopyBudget`, such an image is opened from a
+    /// copy without the licence page, made in a private folder beside `mountPoint` and removed with it. Only updates give
+    /// one: whoever installed the app has met its licence, which a fresh install can't assume.
+    public static func attachDiskImage(_ image: String, at mountPoint: String, licensedCopyBudget: UnpackBudget? = nil) throws {
+        let result = attach(image, at: mountPoint)
+        if result.succeeded, isMountPoint(mountPoint) { return }
+        detachDiskImage(at: mountPoint)
+        guard !result.timedOut, showsLicence(image) else { throw attachRefusal(result) }
+        guard let licensedCopyBudget else {
+            throw InstallRefusal.unpackFailed("the disk image asks you to accept a licence first; install the app from its developer's website")
+        }
+        let copy = try copyWithoutLicence(image, beside: mountPoint, budget: licensedCopyBudget)
+        let second = attach(copy, at: mountPoint)
+        guard second.succeeded, isMountPoint(mountPoint) else {
+            detachDiskImage(at: mountPoint)
+            throw attachRefusal(second)
+        }
+    }
+
+    private static func attachRefusal(_ result: ProcessRunner.Output) -> InstallRefusal {
+        .unpackFailed("hdiutil attach: \(result.timedOut ? "timed out (licence agreement or prompt?)" : result.summary)")
+    }
+
+    /// Whether the image shows a licence before it opens. False for an encrypted image, which `hdiutil convert` would ask
+    /// a password for in a window of its own.
+    public static func showsLicence(_ image: String) -> Bool {
+        let result = ProcessRunner.run("/usr/bin/hdiutil", ["imageinfo", "-plist", "-stdinpass", image], timeout: UnpackLimits.detachTimeout)
+        guard result.succeeded,
+              let info = try? PropertyListSerialization.propertyList(from: Data(result.stdout.utf8), format: nil) as? [String: Any],
+              let properties = info["Properties"] as? [String: Any] else { return false }
+        return properties["Software License Agreement"] as? Bool == true && properties["Encrypted"] as? Bool == false
+    }
+
+    /// The same disk in the one format that carries no licence page (UDTO). `convert` accepts damaged images, so the
+    /// image's own checksum is verified first, as attaching it would have done.
+    private static func copyWithoutLicence(_ image: String, beside mountPoint: String, budget: UnpackBudget) throws -> String {
+        let verified = ProcessRunner.run("/usr/bin/hdiutil", ["verify", "-stdinpass", image], timeout: UnpackLimits.attachTimeout)
+        guard verified.succeeded else {
+            throw InstallRefusal.unpackFailed("hdiutil verify: \(verified.timedOut ? "timed out" : verified.summary)")
+        }
+        let folder = (mountPoint as NSString).deletingLastPathComponent + "/without-licence"
+        try FileSafety.makeFreshPrivateDirectory(folder)
+        let downloadBytes = Int64(FileSafety.lstatInfo(image)?.st_size ?? 0)
+        try budget.preflight(volume: folder, downloadBytes: downloadBytes)
+        let copy = folder + "/image.cdr"
+        let converted = ProcessRunner.run("/usr/bin/hdiutil", ["convert", image, "-format", "UDTO", "-o", copy],
+                                          timeout: UnpackLimits.attachTimeout, pollInterval: budget.pollInterval,
+                                          watchdog: budget.watchdog(watching: folder, volume: folder, downloadBytes: downloadBytes))
+        if let reason = converted.abortedBy { throw InstallRefusal.unpackTooLarge(reason) }
+        guard converted.succeeded else {
+            throw InstallRefusal.unpackFailed("hdiutil convert: \(converted.timedOut ? "timed out" : converted.summary)")
+        }
+        return copy
+    }
+
+    private static func attach(_ image: String, at mountPoint: String) -> ProcessRunner.Output {
+        ProcessRunner.run("/usr/bin/hdiutil",
                                        ["attach", "-nobrowse", "-readonly", "-noautoopen", "-noautofsck",
                                         // Encrypted images read an (empty) password from /dev/null and fail
                                         // instead of showing a password dialog.
                                         "-stdinpass",
                                         "-mountpoint", mountPoint, image],
                                        timeout: UnpackLimits.attachTimeout)
-        guard result.succeeded, isMountPoint(mountPoint) else {
-            detachDiskImage(at: mountPoint)
-            let detail = result.timedOut ? "timed out (licence agreement or prompt?)" : result.summary
-            throw InstallRefusal.unpackFailed("hdiutil attach: \(detail)")
-        }
     }
 
     /// Detaches, then forces if the polite detach fails. Safe to call when nothing is mounted.
@@ -160,6 +211,23 @@ public enum ArtifactSniffer {
 
 /// Picks the one bundle in an unpacked archive that is an update for the installed app.
 public enum BundleSelector {
+    /// The one app with this bundle ID among the files of an expanded package: in the `Payload` folder of the package itself
+    /// or of one of its components, at the places `select(in:bundleID:)` looks.
+    public static func select(inExpandedPackage root: String, bundleID: String) throws -> String {
+        let children = ((try? FileManager.default.contentsOfDirectory(atPath: root)) ?? []).sorted()
+        var matches: [String] = []
+        for folder in [root] + children.filter({ $0.lowercased().hasSuffix(".pkg") }).map({ root + "/" + $0 }) {
+            let payload = folder + "/Payload"
+            // A real folder: a link here could lead anywhere.
+            guard let parent = FileSafety.lstatInfo(folder), FileSafety.isDirectory(parent),
+                  let info = FileSafety.lstatInfo(payload), FileSafety.isDirectory(info) else { continue }
+            do { matches.append(try select(in: payload, bundleID: bundleID)) } catch InstallRefusal.bundleNotFound { continue }
+        }
+        guard matches.count <= 1 else { throw InstallRefusal.ambiguousBundle("the package holds \(bundleID) more than once") }
+        guard let chosen = matches.first else { throw InstallRefusal.bundleNotFound("the package does not hold \(bundleID)") }
+        return chosen
+    }
+
     /// Candidates are real (non-symlink) `.app` directories at the top level, or one level down inside a
     /// plain folder. Exactly one may have the installed app's bundle ID. With no bundle ID (a Self Service entry
     /// that names none) there must be exactly one readable app in the download.

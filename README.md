@@ -76,13 +76,23 @@ Notification Settings.
 
 A **major upgrade** (a new major version, which may need a new or paid licence) is shown as "Upgrade available" with an **Upgrade…** button, and installs only after you confirm it for that one app. Update All, automatic updates and `patched update --all` leave it alone. Patched follows the developer's own Sparkle markers when the feed has them (`sparkle:minimumAutoupdateVersion` and `sparkle:informationalUpdate`); otherwise a rise in the first number of the version (2.10 to 3.0, or 2025.3 to 2026.1) counts as a major upgrade. Rapid-release numbering such as 134 to 135 does not.
 
+Patched covers more than 1,600 apps. That is a tested figure, not a count of a list: see [how it is worked out](docs/app-coverage.md).
+
+**What's New** beside an update shows the developer's release notes before you install anything. They come from the app's Sparkle feed, the GitHub release its download belongs to, or the App Store; apps whose source has none don't have the link. Notes are written by other people, so Patched shows them as plain text: no images, scripts or clickable links. When they are on a page of their own, Patched fetches that page only when you press What's New, sending nothing about you, and **Open in Browser** takes you to the original.
+
+To pass over one bad release, choose **Skip Version** in an app's … menu. The app stays listed as skipped, and Update All, automatic updates, the menu's count, notifications and `patched update --all` leave that version alone until the developer offers a different one. **Stop Skipping** in the same menu brings it back. If a version you skip is marked critical by its developer or is on Patched's security fix list, the row says so. Rolling an app back, in the window or with `patched rollback`, skips the version it was rolled back from, so an automatic run doesn't put it straight back; `patched update <app>` still installs it.
+
 Mac App Store apps are reported but never installed by Patched: it asks Apple's public App Store lookup for the latest version (only the bundle IDs of your App Store apps are sent, and only to Apple; hide an app on the Applications screen, or ignore it in the catalogue, to stop that) and tells you to update it in the App Store.
 
-Some apps are offered both in the App Store and by their developer. For the ones Patched has checked, the app's … menu has **Move to Developer's Version…**. It replaces the App Store copy with the developer's own, and Patched keeps it up to date from then on. Patched asks first and says whether your settings stay or you will need to sign in again. It is always your choice, one app at a time, and it needs the admin helper, because App Store apps belong to the system. To return, choose **Go Back to the App Store…** in the same menu. Apps you paid for in the App Store, and apps with App Store purchases the developer's version would not honour, are not offered. See `THREAT-MODEL.md`, "Moving an app from the App Store".
+Some apps are offered both in the App Store and by their developer. For the ones Patched has checked, the Applications screen has a **Move…** button beside the app (**Move to Developer's Version…** in its … menu). It replaces the App Store copy with the developer's own, and Patched keeps it up to date from then on. Patched asks first and says whether your settings stay or you will need to sign in again. It is always your choice, one app at a time, and it needs the admin helper, because App Store apps belong to the system. To return, choose **Go Back to the App Store…** in the app's … menu. Apps you paid for in the App Store, and apps with App Store purchases the developer's version would not honour, are not offered. Microsoft's Word, Excel, PowerPoint, Outlook, OneNote and Windows App can move; if you pay for Microsoft 365 through Apple, check first that the subscription shows in your Microsoft account. OneDrive can't, because Microsoft makes its two versions as separate apps. See `THREAT-MODEL.md`, "Moving an app from the App Store".
 
 Patched keeps a small curated catalogue of per-app knowledge: update feeds for apps that don't publish their own (ChatGPT and Ghostty), the Homebrew cask to use where matching can't confirm one, helpers that are updated with another app (such as Acrobat Distiller), and developer installer packages for apps owned by the system (Google Chrome). A copy is built into the app. At most once a day Patched also makes one anonymous request for the current version, [`catalogue/catalogue.json`](catalogue/catalogue.json) in this repository (from `raw.githubusercontent.com`, with its `.sig`), so it can learn about more apps without a new release. It uses a downloaded copy only if its Ed25519 signature verifies with the release key built into Patched, it has not expired, and its serial is not lower than one already accepted; otherwise it keeps the last good copy, or the built-in one. The catalogue only says where to look: every update still has to pass the usual Team ID, notarisation and Sparkle signature checks. An entry in your own `catalogue.json` for the same app always overrides it.
 
-Some apps, including several Mac admin tools, publish updates only as GitHub releases. Patched keeps a second signed list of those, [`catalogue/github-apps.json`](catalogue/github-apps.json), fetched and verified under the same rules, and starts with Jamf Compliance Editor and Jamf Printer Manager. For each listed app that you have installed, a check makes one anonymous request to GitHub for that repository's latest release (`api.github.com/repos/<owner>/<name>/releases/latest`). Drafts and prereleases are ignored. If the release has more than one file that could be the app for your Mac, Patched says so rather than guess. The download must match the size GitHub gives, and its SHA-256 digest when GitHub gives one, then pass the usual Team ID, notarisation and version checks. GitHub allows 60 anonymous requests an hour from one public IP address, which an office shares: when that runs out, Patched uses the last release record it read, up to a week old, and asks again later. To add a repository yourself, put it in your own `catalogue.json` (in `~/Library/Application Support/Patched/Updater`): `{"version": 1, "apps": [{"bundleID": "com.example.app", "source": {"github": "owner/name"}}]}`.
+When an app's own update feed is missing, unreadable or not https, Patched uses the app's Homebrew cask instead, if one is confirmed as the same app. It doesn't do this for an app that only accepts updates signed with its developer's Sparkle key, because Homebrew can't supply that signature.
+
+Some apps, including several Mac admin tools, publish updates only as GitHub releases. Patched keeps a second signed list of those, [`catalogue/github-apps.json`](catalogue/github-apps.json), fetched and verified under the same rules, and starts with Jamf Compliance Editor and Jamf Printer Manager. For each listed app that you have installed, a check makes one anonymous request to GitHub for that repository's latest release (`api.github.com/repos/<owner>/<name>/releases/latest`). Drafts and prereleases are ignored. If the release has more than one file that could be the app for your Mac, Patched says so rather than guess. The download must match the size GitHub gives, and its SHA-256 digest when GitHub gives one, then pass the usual Team ID, notarisation and version checks. GitHub allows 60 anonymous requests an hour from one public IP address, which an office shares: when that runs out, Patched uses the last release record it read, up to a week old, and asks again later. To add a source yourself, choose **Add Update Source…** from the app's … menu on the Applications screen (shown when Patched found no source, or one it can't use) and paste its Sparkle feed address or GitHub repository. Patched looks the source up first and saves it only if it answers with a release for this Mac. It is kept in your own `catalogue.json` (in `~/Library/Application Support/Patched/Updater`), which you can also edit by hand: `{"version": 1, "apps": [{"bundleID": "com.example.app", "source": {"github": "owner/name"}}]}`.
+
+If MacUpdater was used on this Mac, the Updates screen offers once to import from it, and **Settings > General** keeps an **Import from MacUpdater…** button. Patched then reads MacUpdater's settings and its list of found apps (`~/Library/Preferences/com.corecode.MacUpdater.plist` and `~/Library/Application Support/MacUpdater/savedAppInfo3.plist`), shows the apps you ignored there so you can hide them in Patched, and lists the apps it can't check. The files are read only when you click, never changed, and nothing in them is sent anywhere. Apps MacUpdater had only snoozed, and single updates you skipped there, are not carried over.
 
 If Patched finds no update source for an app, or only an unconfirmed one, its … menu on the Applications screen has **Report Missing App…**. A click checks that app again, copies a short report to the clipboard and opens a pre-filled issue on this repository in your browser. The report holds the app's name, file name, bundle ID and version, the Patched and macOS versions, and the `patched check --explain` reasoning for the app (the feeds it looked at and the App Store storefront it used). It never includes the app's full path or your account name. Patched sends nothing itself: you read the issue and choose whether to submit it, or paste the report into an email to hello@patched.im instead.
 
@@ -229,6 +239,9 @@ hand is for testing only.
 | `HomebrewRecords` | Boolean | `false` stops Patched running Homebrew after it updates an app that Homebrew installed. Default `true`. |
 | `HomebrewPackages` | Boolean | `true` lists updates for Homebrew's command-line packages. Default `false`. |
 | `AppUpdateWaitDays` | Integer, 0 to 30 | Days Update All and automatic updates wait after a new version of an app is first seen. 0: no wait. Default 1. Critical and listed security releases, and Update Now, never wait. |
+| `AllowSkippingVersions` | Boolean | `false` hides Skip Version and offers versions skipped before again. Default `true`. |
+| `AppPolicies` | Array of dictionaries | Apps Patched must not update (`hold`) or must not update past a version (`pin`). See [Holding or pinning an app](docs/organisations/README.md#holding-or-pinning-an-app). |
+| `StatusReport` | Boolean | `true` writes a file on this Mac listing the apps that need updates, for the organisation's own MDM to read. Patched sends nothing itself. Default `false`. See [Reporting](docs/organisations/README.md#reporting). |
 
 A managed value locks that control in Settings with "Set by your organisation". A value of the
 wrong type is not used. For `AutomaticUpdatesEnabled` and `AutomaticSelfUpdatesEnabled` that fails
@@ -240,7 +253,7 @@ and `02:00:00` are all refused) is ignored: the user's own time, or 02:00, appli
 says a managed value was ignored. An invalid `OpenAppDeferrals` or `OpenAppCountdownMinutes` (a string, any number that isn't a whole number,
 a boolean or a number out of range) fails safe the other way, by quitting nothing: enforced updates are off and
 locked, and Settings says the value was ignored. An invalid `AppUpdateWaitDays` keeps the default 1-day wait, locked,
-and Settings says so. An invalid `HomebrewRecords` or `HomebrewPackages` is off and locked. Only values that are forced count, so a plain user default never locks anything.
+and Settings says so. An invalid `HomebrewRecords` or `HomebrewPackages` is off and locked. An invalid `AllowSkippingVersions` is ignored, so skipping stays available. Only values that are forced count, so a plain user default never locks anything.
 See `THREAT-MODEL.md`, "Automatic updates".
 
 ## Apps installed with Homebrew
@@ -272,8 +285,12 @@ Patched there once (it asks for an administrator's password) and those apps then
 other, in Update All and in automatic updates, with no password. **Not Now** hides the banner.
 
 The helper only ever installs a newer version of an app that is already in /Applications, signed
-by the same developer as the copy you have and notarised by Apple. It never rolls apps back, never
-installs anything else and never runs commands. To turn it off, switch off **Update apps that need
+by the same developer as the copy you have and notarised by Apple. It never
+installs anything else and never runs commands.
+
+You can roll these apps back too. macOS asks for an administrator's password each time, and the
+helper only puts back the exact version it replaced, while the version it installed is still
+there. Apps it updated before this was added can be rolled back after their next update. To turn it off, switch off **Update apps that need
 admin rights** in Settings > Updates. See `THREAT-MODEL.md`, "Privileged helper".
 
 Organisations:
@@ -326,6 +343,32 @@ never sent anywhere. Patched keeps 90 days or the last 500 runs, whichever is sm
 Uninstall removes it. **Export CSV…** saves a copy, for all runs or a date range, only when you
 click it and only where you choose in the save panel. `patched update --dry-run` is not recorded.
 See `THREAT-MODEL.md`, "Update history".
+
+
+## App catalogue
+
+The **Catalogue** screen lists well-known apps you don't have yet, with what each one is for, and an Install button. Patched
+downloads the app from its developer, puts it in `/Applications` (or `~/Applications` if your account can't write there) and from
+then on keeps it up to date with the rest. It never replaces anything already there.
+
+Some apps, Microsoft's among them, come only as an installer package. For those Patched's admin helper has to be on, and macOS asks
+for an administrator's password each time. The package must be signed by the developer in the list and notarised by Apple.
+
+The list is picked by hand: [`catalogue/install-catalogue.json`](catalogue/install-catalogue.json) in this repository.
+For every app it names the bundle ID and the developer's Apple Team ID, read from the real app. That matters because, for an app
+you don't have, there is no installed copy to compare a download with. An app is installed only if it is signed by exactly that
+developer, has exactly that bundle ID, is notarised by Apple and is the version the developer's feed names. Being on the list isn't
+an endorsement. Some apps need their own account or licence, and the description says so.
+
+Nothing is fetched until you open the screen, or until Patched's admin helper updates an app that comes as an installer package,
+which may need the list to recognise the package. Patched then makes anonymous requests to `raw.githubusercontent.com` for the list and
+its `.sig`, at most once a day, and for each app's icon, once. The list is used only if its signature verifies with the release key
+built into Patched, it has not expired and it is not older than one already accepted; each icon must match the digest in the signed
+list. **Install** looks up the newest version from Homebrew's public catalogue, the developer's feed or GitHub, then downloads it.
+
+To hide the screen, turn off **Show the app catalogue** in Settings. Organisations set `InstallCatalogueEnabled`. An organisation's
+own Self Service list, described next, always replaces it. On a Mac where an organisation installed Patched, the catalogue starts
+switched off. See `THREAT-MODEL.md`, "App catalogue".
 
 
 ## Self Service
@@ -553,16 +596,19 @@ The command is `patched`. The supported command shapes are:
 patched check [--json] [--app <path>] [--explain <app path | bundle ID>]
 patched update <app path | bundle ID> [--quit] [--dry-run] [--json]
 patched update --all [--quit] [--dry-run] [--json]
-patched rollback <app path | bundle ID> [--quit]
+patched rollback <app path | bundle ID> [--quit] [--json]
 patched recover [--quit]
 patched backups
 patched catalogue list
+patched status [--json]
 ```
 
 `check` is read-only. `catalogue list` shows the Self Service catalogue set on this Mac
-and whether each entry is valid. `--dry-run` downloads and verifies an update in a staging
+and whether each entry is valid. `status` shows the apps your organisation holds or pins and
+the last status report, if it asks for one. `--dry-run` downloads and verifies an update in a staging
 folder, then cleans it up without installing. `--quit` asks a running app to
-quit; it is not force-killed. The command line does not use the admin helper: it
+quit; it is not force-killed. `rollback` also skips the version it removed, if the app is
+offered it again (see **Skip Version** above). The command line does not use the admin helper: it
 refuses to replace apps that require administrator privileges. Update those from the
 app with the helper on, or with the app's own updater. A `.pkg` update
 is verified (hash, the installed app's Developer ID Installer Team ID and

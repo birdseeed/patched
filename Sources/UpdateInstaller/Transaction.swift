@@ -14,10 +14,13 @@ public struct BackupRecord: Codable, Sendable, Equatable {
     /// than the app (launch daemons, agents, drivers), so putting back only the old bundle is not a rollback:
     /// these backups are never restored. Absent (nil) in older records and for every other update.
     public var installedByPackage: Bool?
+    /// The admin helper replaced this version, so it can put it back. Absent for every other update, and for updates
+    /// made before the helper kept a record: those can't be rolled back through it.
+    public var replacedByHelper: Bool?
     /// Folder holding `appName` and `backup.json`; filled in when listed, not stored.
     public var folder: String?
 
-    enum CodingKeys: String, CodingKey { case bundleID, teamID, appName, shortVersion, build, originalPath, createdAt, installedByPackage }
+    enum CodingKeys: String, CodingKey { case bundleID, teamID, appName, shortVersion, build, originalPath, createdAt, installedByPackage, replacedByHelper }
     public var bundlePath: String? { folder.map { $0 + "/" + appName } }
     /// Kept when an app moved from the App Store (AppStoreSwap.swift). Never put back by Roll back.
     public var isAppStoreCopy: Bool { bundlePath.map { FileSafety.exists($0 + "/Contents/_MASReceipt") } ?? false }
@@ -55,8 +58,8 @@ struct SwapEngine: Sendable {
     var detach: @Sendable (String) -> Bool = { Unpacker.detachDiskImage(at: $0) }
     /// Whether Apple's Installer is running (it may still change an app after Patched stopped watching).
     var installerRunning: @Sendable () -> Bool = { InstallerActivity.isRunning() }
-    /// The Self Service folder a fresh-install journal must point into. Called only for fresh-install journals.
-    var selfServiceRoot: @Sendable () -> String? = { nil }
+    /// The folders fresh installs go in; a fresh-install journal must point into one of them. Called only for fresh-install journals.
+    var selfServiceRoots: @Sendable () -> [String] = { [] }
     var store: JournalStore { JournalStore(directory: locations.transactions) }
 
     func write(_ journal: inout TransactionJournal) throws {
@@ -104,12 +107,12 @@ struct SwapEngine: Sendable {
         }
         if journal.kind == .freshInstall {
             // A fresh install's target must sit directly in the folder the journal recorded, and that folder must be
-            // this user's Self Service folder: a journal cannot point recovery at an app anywhere else.
+            // one that fresh installs use: a journal cannot point recovery at an app anywhere else.
             guard let root = journal.destinationRoot, root.hasPrefix("/"), FileSafety.lexicallyNormalised(root) == root, parent == root else {
                 throw InstallRefusal.journal("fresh install target \(target) is not in its recorded destination folder")
             }
-            guard let allowed = selfServiceRoot(), Self.canonical(allowed) == Self.canonical(root) else {
-                throw InstallRefusal.journal("fresh install folder \(root) is not this user's Self Service folder")
+            guard selfServiceRoots().contains(where: { Self.canonical($0) == Self.canonical(root) }) else {
+                throw InstallRefusal.journal("fresh install folder \(root) is not one Patched installs new apps in")
             }
         }
                 // The folders we may move or delete in must not sit under a symlink.
@@ -443,7 +446,8 @@ struct SwapEngine: Sendable {
         let record = BackupRecord(bundleID: journal.bundleID, teamID: journal.teamID, appName: journal.targetName,
                                   shortVersion: journal.oldShortVersion, build: journal.oldBuild,
                                   originalPath: journal.targetPath, createdAt: TransactionJournal.now(),
-                                  installedByPackage: journal.viaInstaller == true ? true : nil, folder: nil)
+                                  installedByPackage: journal.viaInstaller == true ? true : nil,
+                                  replacedByHelper: journal.viaHelper == true && journal.viaInstaller != true ? true : nil, folder: nil)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         try FileSafety.writeAtomically(try encoder.encode(record), to: backupDir + "/backup.json")

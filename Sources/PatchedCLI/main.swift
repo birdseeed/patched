@@ -24,9 +24,12 @@ usage: patched check [--json] [--app <path>] [--explain <app path | bundle ID>]
          (Google Chrome), open Apple's Installer, which asks for your password; only for one named app.
          --quit asks a running app to quit first (it is never force-killed). --dry-run verifies
          everything into a staging folder, then stops and cleans up. --all leaves major upgrades
-         (a new major version, which may need a new licence); name the app to install one.
-       patched rollback <app path | bundle ID> [--quit]
-         Puts back the newest backup and keeps the replaced version as the new backup.
+         (a new major version, which may need a new licence) and versions you skipped in the app;
+         name the app to install one.
+       patched rollback <app path | bundle ID> [--quit] [--json]
+         Puts back the newest backup and keeps the replaced version as the new backup. It then checks
+         the app and, if the replaced version is offered again, skips it as Skip Version does, so an
+         automatic update leaves it alone. `patched update <app>` still installs it.
        patched recover [--quit]
          Finishes or undoes any update interrupted by a crash. --quit asks an app that is running
          from an affected bundle to quit first.
@@ -45,13 +48,18 @@ usage: patched check [--json] [--app <path>] [--explain <app path | bundle ID>]
          Shows the Self Service catalogue your organisation set on this Mac (the managed preference
          SelfServiceCatalogue for im.patched.app) and whether each entry is valid. Read-only: nothing
          is fetched or installed. Exits 1 when there is no catalogue or anything in it is invalid.
+       patched status [--json]
+         Shows the app policies your organisation set on this Mac (the managed preference AppPolicies
+         for im.patched.app) and the last status report Patched wrote for you (StatusReport). --json
+         prints that report. Read-only: nothing is checked, sent or installed. Exits 1 when a policy is
+         invalid, or for --json when there is no report.
 """
 
 // MARK: Arguments
 
 var arguments = Array(CommandLine.arguments.dropFirst())
 // `admin-probe` is hidden and experimental: see scripts/admin-probe-runbook.md.
-guard let command = arguments.first, ["check", "update", "rollback", "recover", "backups", "catalogue", "uninstall", "admin-probe"].contains(command) else { fail(usage, code: 2) }
+guard let command = arguments.first, ["check", "update", "rollback", "recover", "backups", "catalogue", "status", "uninstall", "admin-probe"].contains(command) else { fail(usage, code: 2) }
 arguments.removeFirst()
 var asJSON = false, quitIfRunning = false, dryRun = false, all = false
 var deleteBackups = false, keepLogs = false, keepApp = false, assumeYes = false
@@ -142,14 +150,17 @@ var runtimeLocations: InstallerLocations {
     return chosen
 }
 
+@MainActor func readCatalogue() throws -> UserCatalogue {
+    try UserCatalogue.load(from: URL(fileURLWithPath: runtimeLocations.supportRoot).appendingPathComponent("catalogue.json"))
+}
 @MainActor func loadCatalogue() -> UserCatalogue {
-    do { return try UserCatalogue.load(from: URL(fileURLWithPath: runtimeLocations.supportRoot).appendingPathComponent("catalogue.json")) } catch { fail("catalogue error: \(error)", code: 2) }
+    do { return try readCatalogue() } catch { fail("catalogue error: \(error)", code: 2) }
 }
 
 let fetcher = URLSessionFetcher()
-@MainActor func makeChecker() -> UpdateChecker {
+@MainActor func makeChecker(catalogue: UserCatalogue? = nil) -> UpdateChecker {
     let cache = URL(fileURLWithPath: runtimeLocations.downloads).deletingLastPathComponent()
-    return UpdateChecker(fetcher: fetcher, caskIndex: CaskIndexProvider(fetcher: fetcher, cacheDirectory: cache), catalogue: loadCatalogue(),
+    return UpdateChecker(fetcher: fetcher, caskIndex: CaskIndexProvider(fetcher: fetcher, cacheDirectory: cache), catalogue: catalogue ?? loadCatalogue(),
                          curated: CuratedCatalogueProvider(fetcher: fetcher, cacheDirectory: cache),
                          githubApps: GitHubAppsProvider(fetcher: fetcher, cacheDirectory: cache),
                          githubReleases: GitHubReleaseStore(fetcher: fetcher, cacheDirectory: cache),
@@ -214,7 +225,9 @@ let packageUpdates = enablePackageUpdates || AdminUpdateFlag.isPackageEnabled()
 
 @MainActor func makeInstaller() -> UpdateInstaller {
     UpdateInstaller(locations: runtimeLocations,
-                    adminPath: AdminUpdatePath.ifEnabled(adminFlag: enableAdminUpdates, packageFlag: enablePackageUpdates),
+                    adminPath: AdminUpdatePath.ifEnabled(adminFlag: enableAdminUpdates, packageFlag: enablePackageUpdates,
+                                                         // Only the signed copy that the app keeps, never one named on the command line.
+                                                         packageList: { await InstallCatalogueProvider(fetcher: fetcher).signedList(identifyingPackageOf: $0, fetching: false) }),
                     homebrew: .system)
 }
 
@@ -233,8 +246,10 @@ struct UpdateRow: Encodable {
     let bundleID: String?
     let status: String   // installed | dry_run_passed | rolled_back | up_to_date | no_source | refused
     let fromVersion, toVersion, backupFolder, reason, reasonDetail: String?
-    /// Admin path only (for example "installed with admin rights"); absent otherwise.
+    /// Extra information, such as "installed with admin rights" or what a roll back skipped; absent otherwise.
     var note: String? = nil
+    /// `rollback` only: the version now skipped; absent when none was.
+    var skippedVersion: String? = nil
 }
 
 func versionText(_ app: InstalledApp) -> String { InstallTarget.versionText(app.shortVersion, app.build) }
@@ -281,6 +296,11 @@ func describe(_ row: UpdateRow) -> String {
         guard outcome.installable else {
             return refusedRow(app, code: "not_installable",
                               message: "matched to a Homebrew cask by filename only; add a catalogue entry for \(app.bundleID ?? app.name) to enable updates")
+        }
+        // The organisation holds this app, or pins it below this version. The installer refuses it as well.
+        if let policy = AppPolicies.load().hold(for: outcome) {
+            let refusal = InstallRefusal.heldByOrganisation(policy.refusalDetail)
+            return refusedRow(app, code: refusal.code, message: refusal.message)
         }
         // A major upgrade may need a new licence: only a command that names this one app installs it.
         if scope == .all, let upgrade = outcome.majorUpgrade {
@@ -366,6 +386,18 @@ var attemptedPaths = Set<String>()
     exit(rows.contains { $0.status == "refused" } ? 1 : 0)
 }
 
+/// The app as it is on disk now, checked; nil when it cannot be. Never exits: the roll back has already succeeded.
+@MainActor func checkRolledBack(_ path: String) async -> AppCheckOutcome? {
+    let apps = await scan([(path as NSString).deletingLastPathComponent])
+    guard let app = apps.first(where: { $0.path == path }), let catalogue = try? readCatalogue() else { return nil }
+    return await makeChecker(catalogue: catalogue).checkOne(app)
+}
+
+/// The user chose Skip Version for this update in the app, and the organisation does not hold it anyway. Never read when testing against another folder.
+@MainActor func skippedInApp(_ outcome: AppCheckOutcome) -> Bool {
+    applicationsRoot == nil && stateRoot == nil && AppPolicies.load().hold(for: outcome) == nil && SkippedVersions.system().isSkipped(outcome)
+}
+
 // MARK: Commands
 
 switch command {
@@ -379,7 +411,11 @@ case "update":
         let outcomes = await checker.check(apps)
         var rows: [UpdateRow] = []
         for outcome in outcomes {
-            guard case .updateAvailable = outcome.result, !outcome.isAppStoreUpdate else { continue }
+            guard case .updateAvailable(let offer) = outcome.result, !outcome.isAppStoreUpdate else { continue }
+            if skippedInApp(outcome) {
+                if !asJSON { print("\(outcome.app.name): skipping \(offer.displayVersion), as chosen in Patched; run `patched update \(outcome.app.bundleID ?? outcome.app.path)` to install it") }
+                continue
+            }
             // Never with admin consent: such apps are reported with the single-app command to run.
             let result = await install(outcome, installer: installer, scope: .all)
             if !asJSON { print(describe(result)) }
@@ -407,9 +443,21 @@ case "rollback":
     guard positional.count == 1 else { fail("rollback needs one app path or bundle ID\n" + usage, code: 2) }
     let app = await resolveTarget(positional[0])
     do {
-        let report = try await CommandLineUpdates.rollback(appAt: app.path, installer: makeInstaller(), quitIfRunning: quitIfRunning,
-                                                           notice: installerNotice())
-        emit([row(app, report)])
+        // As for `skippedInApp`: against a test root nothing is checked and no preference is touched.
+        let versions = applicationsRoot == nil && stateRoot == nil ? SkippedVersions.system() : nil
+        let (report, skip) = try await SkippedVersions.rollBackThenSkip(
+            versions: versions,
+            rollBack: { try await CommandLineUpdates.rollback(appAt: app.path, installer: makeInstaller(), quitIfRunning: quitIfRunning,
+                                                              notice: installerNotice()) },
+            removed: { $0.fromVersion },
+            check: { await checkRolledBack(app.path) },
+            isHeld: { AppPolicies.load().hold(for: $0) != nil })
+        var result = row(app, report)
+        if let skip {
+            result.note = skip.commandLineNote(after: result.note, removed: report.fromVersion, selector: app.bundleID ?? app.path)
+            if case .skipped(let version) = skip { result.skippedVersion = version }
+        }
+        emit([result])
     } catch let refusal as InstallRefusal {
         emit([refusedRow(app, code: refusal.code, message: refusal.message)])
     } catch {
@@ -530,13 +578,30 @@ case "uninstall":
     }
     exit(uninstallResult.isSuccess ? 0 : 1)
 
+case "status":
+    guard positional.isEmpty else { fail(usage, code: 2) }
+    // Where the app writes it; `--state-root` stands in for that folder in the checks.
+    let reportFolder = stateRoot ?? (try? InstallerLocations.patchedSupportFolder())
+    let report = reportFolder.flatMap(StatusReporter.read(folder:))
+    if asJSON {
+        guard let report, let data = try? report.json() else { fail("no status report on this Mac for this user", code: 1) }
+        FileHandle.standardOutput.write(data); print()
+        exit(0)
+    }
+    let policies = AppPolicies.load()
+    for line in policies.listing { print(line) }
+    print("Status report: " + (StatusReporter.isOn() ? "on, set by your organisation." : "off."))
+    if let report { for line in report.listing { print("  " + line) } }
+    exit(policies.unreadable || !policies.problems.isEmpty ? 1 : 0)
+
 case "backups":
     guard positional.isEmpty else { fail(usage, code: 2) }
     let records = makeInstaller().backups()
     if records.isEmpty { print("no backups") }
     for record in records {
         let version = [record.shortVersion, record.build.map { "(\($0))" }].compactMap { $0 }.joined(separator: " ")
-        let note = record.installedByPackage == true ? "  (installer package, no rollback)" : ""
+        let note = record.installedByPackage == true ? "  (installer package, no rollback)"
+            : record.replacedByHelper == true ? "  (owned by the system: roll back in the Patched app)" : ""
         print("\(record.bundleID)  \(version)  \(record.createdAt)  \(record.bundlePath ?? "?")\(note)")
     }
     exit(0)
@@ -579,10 +644,12 @@ if asJSON {
     exit(0)
 }
 
-func statusText(_ outcome: AppCheckOutcome) -> String {
+@MainActor func statusText(_ outcome: AppCheckOutcome) -> String {
     switch outcome.result {
     case .upToDate: return "up to date"
-    case .updateAvailable: return outcome.isAppStoreUpdate ? "UPDATE AVAILABLE (update in the App Store)" : "UPDATE AVAILABLE"
+    case .updateAvailable:
+        if skippedInApp(outcome) { return "UPDATE AVAILABLE (skipped in Patched)" }
+        return outcome.isAppStoreUpdate ? "UPDATE AVAILABLE (update in the App Store)" : "UPDATE AVAILABLE"
     case .noSource: return outcome.noSourceReason?.text ?? "no source"
     case .refused(let reason): return "refused: \(reason.message)"
     }

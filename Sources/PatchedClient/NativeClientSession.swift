@@ -10,11 +10,13 @@ import UpdateSources
     public let navigation: ShellNavigation
     public let firstRun: NativeFirstRunController
     public let appUpdates: AppUpdatesController
-    /// Self Service: the organisation's catalogue. It shares `appUpdates`' busy state. Nothing is read until `reload()`.
+    /// The apps that can be installed: the organisation's catalogue, or Patched's own. It shares `appUpdates`' busy state. Nothing is read until `reload()`.
     public let selfService: SelfServiceController
     /// The History screen's runs, read from `appUpdates.history` when shown.
     public let history: HistoryController
     private var availableVisibility: AnyCancellable?
+    /// Whether Patched's own catalogue is listed.
+    public let installCatalogue: InstallCatalogueSettings
     /// The Homebrew switches, and the command-line packages listed while the second is on.
     public let homebrew: HomebrewSettings
     public let homebrewPackages: HomebrewPackagesController
@@ -43,6 +45,8 @@ import UpdateSources
     public let whatsNew: WhatsNewNotice?
     /// The privileged helper's switch and approval banner (opt-out; registered at launch).
     public let adminHelper: AdminHelperController
+    /// Import from MacUpdater. nil in test sessions.
+    public let macUpdaterImport: MacUpdaterImportController?
 
     public init() {
         let resolvedNavigation = ShellNavigation(destination: .updates)
@@ -52,12 +56,17 @@ import UpdateSources
         let live = AppUpdatesController.live()
         // Resolved and read on first use only; under the test tripwire it stays in memory.
         live.history = FileHistoryStore.standard()
+        // Here and not in `live()`, which checks also run with the tripwire lifted: it writes to the real folder.
+        live.statusReporter = StatusReporter.system(patchedVersion: Self.appVersion)
         appUpdates = live
         history = HistoryController(store: { [weak live] in live?.history })
-        selfService = SelfServiceController.live(updates: live)
+        let catalogue = InstallCatalogueSettings.system()
+        installCatalogue = catalogue
+        selfService = SelfServiceController.live(updates: live, publicSettings: catalogue)
         homebrew = HomebrewSettings.system()
         homebrewPackages = HomebrewPackagesController(manager: HomebrewService.system)
         urlOpener = live.urlOpener
+        macUpdaterImport = MacUpdaterImportController.system(updates: live)
         whatsNew = WhatsNewNotice.system(opener: live.urlOpener)
         // Construction touches nothing else real: the login item, notification centre and stored check time
         // are only used once `startBackgroundChecks` runs (from the app) or Settings is shown.
@@ -76,6 +85,7 @@ import UpdateSources
         let wait = AppUpdateWaitSettings.system()
         updateWait = wait
         live.updateWait = wait
+        live.skippedVersions = SkippedVersions.system()
         // Nothing is observed until the schedule starts; the question window opens only when there is a question.
         let enforced = EnforcedUpdates.system(controller: live, settings: automatic, summaryNotifier: notifier)
         enforcedUpdates = enforced
@@ -106,7 +116,7 @@ import UpdateSources
         automaticUpdates: AutomaticUpdateSettings? = nil, macOSReminders: MacOSReminderSettings? = nil,
         enforcedUpdates: EnforcedUpdates? = nil, backupRetention: BackupRetentionSettings? = nil,
         updateWait: AppUpdateWaitSettings? = nil, homebrew: HomebrewSettings? = nil,
-        homebrewPackages: HomebrewPackagesController? = nil) {
+        homebrewPackages: HomebrewPackagesController? = nil, installCatalogue: InstallCatalogueSettings? = nil) {
         let setup = firstRun ?? NativeFirstRunController(navigation: navigation, completion: MemorySetupCompletion(completed: true))
         precondition(setup.navigation === navigation, "Testing first-run owners must match the session")
         self.navigation = navigation
@@ -114,6 +124,7 @@ import UpdateSources
         self.appUpdates = appUpdates ?? AppUpdatesController.inert()
         let updates = self.appUpdates
         self.history = HistoryController(store: { [weak updates] in updates?.history })
+        self.installCatalogue = installCatalogue ?? InstallCatalogueSettings.inMemory(false)
         // Unless a fixture gives one, Self Service sees no catalogue and installs nothing.
         self.selfService = selfService ?? SelfServiceController(
             updates: self.appUpdates, catalogue: { .notManaged }, scan: { [] }, teamID: { _ in nil },
@@ -126,6 +137,7 @@ import UpdateSources
         if urlOpener != nil { self.appUpdates.urlOpener = opener }
         self.urlOpener = opener
         self.whatsNew = nil
+        self.macUpdaterImport = nil
         self.openAtLogin = OpenAtLoginController(item: UnavailableLoginItem())
         self.adminHelper = AdminHelperController.unavailable()
         self.notificationStatus = notificationStatus ?? NotificationStatusController(reader: { $0(.unknown) })
@@ -150,21 +162,25 @@ import UpdateSources
         // An automatic self-update leaves its version for the reopened copy, which announces it once.
         appUpdates.onAutomaticSelfUpdateInstalled = { [weak automatic = automaticUpdates] version in automatic?.noteSelfUpdateInstalled(version) }
     }
-    /// Available is listed in the sidebar only while a catalogue is managed on this Mac (valid or not), and Homebrew
-    /// only while its setting is on.
+    /// Available is listed in the sidebar while a catalogue is managed on this Mac (valid or not), and as Catalogue while
+    /// there is none and Patched's own is on. Homebrew is listed only while its setting is on.
     private func bindAvailableVisibility() {
         let navigation = navigation, controller = selfService
-        navigation.setAvailableShown(controller.isManaged || controller.catalogueProblem != nil)
-        availableVisibility = Publishers.CombineLatest(controller.$isManaged, controller.$catalogueProblem)
-            .map { managed, problem in managed || problem != nil }
+        let organisation = controller.isManaged || controller.catalogueProblem != nil
+        navigation.setAvailableShown(organisation || installCatalogue.isOn, isCatalogue: !organisation)
+        availableVisibility = Publishers.CombineLatest3(controller.$isManaged, controller.$catalogueProblem, installCatalogue.$isOn)
+            .map { managed, problem, own in
+                let organisation = managed || problem != nil
+                return [organisation || own, !organisation]
+            }
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
-            .sink { navigation.setAvailableShown($0) }
+            .sink { navigation.setAvailableShown($0[0], isCatalogue: $0[1]) }
         navigation.setPackagesShown(homebrew.packages.isOn)
         packagesVisibility = homebrew.$packages.map(\.isOn).removeDuplicates().receive(on: DispatchQueue.main)
             .sink { navigation.setPackagesShown($0) }
     }
-    /// Reads the managed catalogue and the installed apps again (no network). The window calls this when it opens.
+    /// Reads the catalogue and the installed apps again (no network). The window calls this when it opens.
     public func reloadSelfService() async { await selfService.reload() }
     /// What the Help & Support screen shows.
     public var supportContent: SupportContent { SupportContent.make() }
@@ -214,7 +230,7 @@ public struct NativeClientRootView: View {
                 .frame(minHeight: 440)
         case .updates:
             AppUpdatesView(controller: session.appUpdates, automaticUpdates: session.automaticUpdates, whatsNew: session.whatsNew,
-                           adminHelper: session.adminHelper)
+                           adminHelper: session.adminHelper, macUpdaterImport: session.macUpdaterImport)
                 .frame(minHeight: 440)
         case .available:
             AvailableView(controller: session.selfService)

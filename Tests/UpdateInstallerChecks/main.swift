@@ -273,7 +273,7 @@ func installer(_ box: Sandbox, downloader: FakeDownloader = FakeDownloader(), ve
                running: FakeRunningApps = FakeRunningApps(), uid: uid_t = geteuid(),
                crashAt: TransactionJournal.Phase? = nil, failJournalAt: TransactionJournal.Phase? = nil,
                budget: UnpackBudget = .standard, forceCopyBackup: Bool = false,
-               crashAtCheckpoint: String? = nil,
+               crashAtCheckpoint: String? = nil, policies: AppPolicies = .none,
                detacher: @escaping @Sendable (String) -> Bool = { Unpacker.detachDiskImage(at: $0) }) -> UpdateInstaller {
     UpdateInstaller(locations: box.locations, downloader: downloader, verifier: verifier, runningApps: running, uid: uid,
                     teamIDReader: fakeTeamReader,
@@ -285,7 +285,7 @@ func installer(_ box: Sandbox, downloader: FakeDownloader = FakeDownloader(), ve
                     }),
                     quitTimeout: 1, unpackBudget: budget, forceCopyBackup: forceCopyBackup, diskImageDetacher: detacher,
                     // Self Service checks install into <sandbox>/home/Applications; recovery must accept only that folder.
-                    selfServiceRoot: box.root + "/home/Applications")
+                    selfServiceRoot: box.root + "/home/Applications", appPolicies: { policies })
 }
 
 /// Installed v1 at Applications/Example.app and a v2 zip served at https://example.test/v2.zip.
@@ -426,6 +426,32 @@ check("length mismatch is refused, short and long") {
         _ = try await installer(w.box, downloader: w.downloader).update(appAt: w.target, offer: offer("https://example.test/v2.zip", length: size))
     }
     try expectClean(w.box)
+}
+check("a size of 0 or below counts as no size: the update installs, and the cap, hashes and signatures still apply") {
+    let url = "https://example.test/v2.zip", key = Curve25519.Signing.PrivateKey().publicKey.rawRepresentation.base64EncodedString()
+    for size in [0, -1, Int.min] {
+        try expectEqual(offer(url, length: size).length, nil)
+        let w = try world()
+        try expectEqual(try await installer(w.box, downloader: w.downloader).update(appAt: w.target, offer: offer(url, length: size)).status, .installed)
+        try expectEqual(try version(w.target), "2.0")
+        let hashed = try world()
+        try await expectRefusal("hash_mismatch") {
+            _ = try await installer(hashed.box, downloader: hashed.downloader).update(appAt: hashed.target,
+                offer: offer(url, sha256: String(repeating: "0", count: 64), length: size))
+        }
+        let signed = try world(installedKey: key)
+        try await expectRefusal("ed_signature_missing") {
+            _ = try await installer(signed.box, downloader: signed.downloader).update(appAt: signed.target, offer: offer(url, length: size))
+        }
+        for w in [hashed, signed] { try expectEqual(try version(w.target), "1.0"); try expectClean(w.box) }
+        // Over the cap: refused as too large, not as a size that differs.
+        let big = try world(), folder = big.box.fixtures + "/download"
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        try await expectRefusal("too_large") {
+            _ = try await installer(big.box, downloader: big.downloader).download(offer(url, length: size), into: folder, maxBytes: 10)
+        }
+    }
+    try expectEqual(offer(url, length: 1).length, 1)
 }
 check("feed length beyond the 4 GiB cap is refused up front") {
     let w = try world()
@@ -1390,6 +1416,55 @@ check("crash mid-download: recover removes the leftovers") {
     try expectEqual(result.reports.map { try? $0.result.get() }, [.discarded])
     try expectConsistent(w, new: false)
 }
+/// Adds a licence that hdiutil shows before the image opens.
+func addLicence(to image: String, in box: Sandbox) throws {
+    func resource(_ data: Data, id: String = "5000") -> [String: Any] { ["Attributes": "0x0000", "Data": data, "ID": id, "Name": "English"] }
+    let labels = ["English", "Agree", "Disagree", "Print", "Save", "Press Agree to accept."]
+    var strings = Data([0, UInt8(labels.count)])
+    for label in labels { strings.append(UInt8(label.utf8.count)); strings.append(Data(label.utf8)) }
+    let licence: [String: Any] = ["LPic": [resource(Data([0, 0, 0, 1, 0, 0, 0, 0, 0, 0]))], "STR#": [resource(strings)],
+                                  "TEXT": [resource(Data("Example licence".utf8))]]
+    let file = box.fixtures + "/licence.plist"
+    try PropertyListSerialization.data(fromPropertyList: licence, format: .xml, options: 0).write(to: URL(fileURLWithPath: file))
+    _ = try tool("/usr/bin/hdiutil", ["udifrez", image, "-xml", file])
+}
+check("disk image with a licence: an update opens it, and nothing is left behind") {
+    let w = try world(format: .dmg)
+    try addLicence(to: w.archive, in: w.box)
+    try expect(Unpacker.showsLicence(w.archive), "the test image shows no licence")
+    let mount = w.box.fixtures + "/mnt"
+    try FileSafety.makePrivateDirectory(mount)
+    try await expectRefusal("unpack_failed") { try Unpacker.attachDiskImage(w.archive, at: mount) }
+    try expect(!Unpacker.isMountPoint(mount), "opened without a budget")
+    let report = try await installer(w.box, downloader: w.downloader).update(appAt: w.target, offer: offer("https://example.test/v2.dmg", format: .dmg))
+    try expectEqual(report.status, .installed); try expectEqual(try version(w.target), "2.0")
+    try expect(!(try tool("/usr/bin/hdiutil", ["info"])).contains(w.box.root), "image still attached")
+    try expectClean(w.box)
+}
+check("disk image with a licence: a damaged one is refused") {
+    let w = try world(format: .dmg)
+    // Uncompressed, so that hdiutil convert alone would accept the damage.
+    let plain = w.box.fixtures + "/plain.dmg"
+    _ = try tool("/usr/bin/hdiutil", ["convert", w.archive, "-format", "UDRO", "-o", plain])
+    try addLicence(to: plain, in: w.box)
+    let handle = try FileHandle(forUpdating: URL(fileURLWithPath: plain))
+    let middle = try handle.seekToEnd() / 2
+    try handle.seek(toOffset: middle)
+    let old = try handle.read(upToCount: 4) ?? Data()
+    try handle.seek(toOffset: middle); try handle.write(contentsOf: Data(old.map { ~$0 })); try handle.close()
+    try expect(Unpacker.showsLicence(plain), "the test image shows no licence")
+    w.downloader.serve("https://example.test/v2.dmg", from: plain)
+    try await expectRefusal("unpack_failed") {
+        do {
+            _ = try await installer(w.box, downloader: w.downloader).update(appAt: w.target, offer: offer("https://example.test/v2.dmg", format: .dmg))
+        } catch let refusal as InstallRefusal {
+            // The checksum, not a later step: a converted copy would attach with the damage in it.
+            try expect("\(refusal)".contains("hdiutil verify"), "refused by another step: \(refusal)")
+            throw refusal
+        }
+    }
+    try expectEqual(try version(w.target), "1.0"); try expectClean(w.box)
+}
 check("crash with a dmg still mounted: recover detaches and cleans up") {
     let w = try world(format: .dmg)
     // Simulate a crash during unpacking: journal at staging, image attached at the journal's mount point.
@@ -2178,6 +2253,73 @@ check("Zoom-style versions: short has the build in brackets, build is the cask v
     try expectEqual(SourceVersioning.bundleVersion(short: "7.2.5 (90525)", build: "7.2.5.90525", against: "7.2.5.90525",
                                                    source: .sparkle(feed: URL(string: "https://example.test/a.xml")!)), "7.2.5 (90525)")
 }
+check("Zoom-style versions: an installed Zoom can be compared with the one that replaces it, and never goes back") {
+    let cask = UpdateSource.homebrewCask(token: "zoom")
+    func facts(_ short: String, _ build: String?) -> BundleFacts { BundleFacts(bundleID: bundleID, shortVersion: short, build: build, sparklePublicEDKey: nil) }
+    func judge(_ new: BundleFacts, over old: BundleFacts) throws {
+        try UpdateInstaller.checkVersions(staged: new, installed: old,
+            offer: UpdateOffer(displayVersion: new.build ?? "", downloadURL: URL(string: "https://example.test/z.pkg")!, format: .pkg, source: cask))
+    }
+    let installed = facts("7.3.0 (93366)", "7.3.0.93366")
+    try judge(facts("7.3.1 (94000)", "7.3.1.94000"), over: installed)
+    // The same version with a later build is newer; an earlier build, the same build and an earlier version are not.
+    try judge(facts("7.3.0 (93367)", "7.3.0.93367"), over: installed)
+    for older in [facts("7.3.0 (93365)", "7.3.0.93365"), installed, facts("7.2.9 (99999)", "7.2.9.99999")] {
+        try await expectRefusal("not_newer") { try judge(older, over: installed) }
+    }
+    // An installed copy whose two versions disagree still can't be compared.
+    for odd in [facts("7.3.0 (93366)", "7.3.0.1"), facts("7.3.0 (93366)", nil), facts("7.3.0 (beta)", "7.3.0.93366")] {
+        try await expectRefusal("not_newer") { try judge(facts("7.3.1 (94000)", "7.3.1.94000"), over: odd) }
+    }
+}
+check("LM Studio-style versions: the short has a build label after a plus sign") {
+    let cask = UpdateSource.homebrewCask(token: "lm-studio")
+    func facts(_ version: String) -> BundleFacts { BundleFacts(bundleID: bundleID, shortVersion: version, build: version, sparklePublicEDKey: nil) }
+    func newer(_ offered: String, _ installed: String, _ source: UpdateSource) -> Bool? {
+        try? SourceVersioning.isNewer(candidateShort: offered, candidateBuild: "3", installedShort: installed, installedBuild: installed, source: source).get()
+    }
+    // Real values: LM Studio 0.4.32+3, cask 0.4.32,3; RStudio 2026.11.0+203, cask 2026.11.0,203. Not updates.
+    try expectEqual(newer("0.4.32", "0.4.32+3", cask), false)
+    try expectEqual(newer("2026.11.0", "2026.11.0+203", cask), false)
+    try expectEqual(newer("0.4.33", "0.4.32+3", cask), true)
+    let offer = UpdateOffer(displayVersion: "0.4.33", buildVersion: "1", downloadURL: URL(string: "https://example.test/l.dmg")!, format: .dmg, source: cask)
+    try UpdateInstaller.checkVersions(staged: facts("0.4.33+1"), installed: facts("0.4.32+3"), offer: offer)
+    try await expectRefusal("version_mismatch") { try UpdateInstaller.checkVersions(staged: facts("0.4.32+9"), installed: facts("0.4.31+3"), offer: offer) }
+    try await expectRefusal("not_newer") { try UpdateInstaller.checkVersions(staged: facts("0.4.33+1"), installed: facts("0.4.33+1"), offer: offer) }
+    try await expectRefusal("not_newer") { try UpdateInstaller.checkVersions(staged: facts("0.4.33+1"), installed: facts("0.4.34+1"), offer: offer) }
+    // Only a numeric version before the plus sign counts, and other sources keep the short.
+    try expectEqual(SourceVersioning.withoutBuildLabel("beta+3"), "beta+3")
+    try expectEqual(SourceVersioning.bundleVersion(short: "0.4.32+3", build: "0.4.32+3", against: "0.4.32",
+                                                   source: .sparkle(feed: URL(string: "https://example.test/a.xml")!)), "0.4.32+3")
+}
+check("Appex Indexer-style versions: cask is the version and build with no dots") {
+    let cask = UpdateSource.homebrewCask(token: "appexindexer")
+    func facts(_ short: String, _ build: String) -> BundleFacts { BundleFacts(bundleID: bundleID, shortVersion: short, build: build, sparklePublicEDKey: nil) }
+    func newer(_ offered: String, _ short: String, _ build: String, _ source: UpdateSource) -> Bool? {
+        try? SourceVersioning.isNewer(candidateShort: offered, candidateBuild: "2025.04", installedShort: short, installedBuild: build, source: source).get()
+    }
+    // Real values: Appex Indexer 1.0 (8), Homebrew cask 108,2025.04. Same release, so not an update.
+    try expectEqual(newer("108", "1.0", "8", cask), false)
+    // Anything but an exact match is still an update, as are short numbers and other sources.
+    try expectEqual(newer("109", "1.0", "8", cask), true)
+    try expectEqual(newer("212", "2.2", "9", cask), true)
+    try expectEqual(newer("212", "2.12", "81", cask), true)
+    try expectEqual(newer("32", "3.2", "1", cask), true)
+    try expectEqual(newer("108", "1.0", "8", .githubRelease(repository: GitHubRepository("example/app")!)), true)
+    // The download matches its offer, and installs only over an older app.
+    func offer(_ version: String) -> UpdateOffer {
+        UpdateOffer(displayVersion: version, buildVersion: "2025.04", downloadURL: URL(string: "https://example.test/a.zip")!, format: .zip, source: cask)
+    }
+    try expect(SourceVersioning.matchesOffer(offer("109"), short: "1.0", build: "9"), "1.0 (9) should match 109")
+    try expect(!SourceVersioning.matchesOffer(offer("109"), short: "1.0", build: "8"), "1.0 (8) matched 109")
+    try UpdateInstaller.checkVersions(staged: facts("1.0", "9"), installed: facts("1.0", "8"), offer: offer("109"))
+    try UpdateInstaller.checkVersions(staged: facts("1.1", "2"), installed: facts("1.0", "8"), offer: offer("112"))
+    for installed in [facts("1.0", "9"), facts("1.0", "8"), facts("1.1", "2"), facts("1.0.1", "1")] {
+        try await expectRefusal("not_newer") {
+            try UpdateInstaller.checkVersions(staged: facts("1.0", "8"), installed: installed, offer: offer("108"))
+        }
+    }
+}
 check("CCleaner-style versions: cask is the short version with the build number appended") {
     let cask = UpdateSource.homebrewCask(token: "ccleaner")
     func facts(_ short: String, _ build: String) -> BundleFacts { BundleFacts(bundleID: bundleID, shortVersion: short, build: build, sparklePublicEDKey: nil) }
@@ -2566,6 +2708,9 @@ registerHelperChecks()
 registerAppStoreSwapChecks()
 registerVendorPackageChecks()
 registerSelfServiceChecks()
+registerPackageFirstInstallChecks()
+registerPackageUpdateChecks()
+registerAppPolicyChecks()
 registerSelfUpdateChecks()
 registerSingleInstanceChecks()
 registerBackupCleanupChecks()
@@ -2582,6 +2727,11 @@ if !realVerifierOnly { registerMigrationChecks() }
 // `--uninstall` runs only the uninstall checks (and the full run includes them).
 if Array(CommandLine.arguments.dropFirst()) == ["--uninstall"] { cases.removeAll() }
 if CommandLine.arguments.count == 1 || CommandLine.arguments.dropFirst() == ["--uninstall"] { registerUninstallChecks() }
+// `--install-catalogue <list.json>` runs only the real installs of Patched's own list. Never part of the gate.
+if let mode = CommandLine.arguments.dropFirst().first, ["--install-catalogue", "--install-catalogue-into-applications"].contains(mode) {
+    cases.removeAll()
+    registerInstallCatalogueRealChecks(Array(CommandLine.arguments.dropFirst(2)), applications: mode != "--install-catalogue")
+}
 
 // MARK: Runner
 

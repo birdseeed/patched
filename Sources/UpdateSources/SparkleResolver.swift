@@ -87,7 +87,8 @@ public enum SparkleResolver {
                 edSignature: item.edSignature, length: enclosure.length.flatMap { Int($0) },
                 minimumSystemVersion: item.minimumSystemVersion,
                 format: ArtifactFormat.infer(from: url, mimeType: enclosure.type), source: .sparkle(feed: feed),
-                minimumAutoupdateVersion: item.minimumAutoupdateVersion, informational: informational)
+                minimumAutoupdateVersion: item.minimumAutoupdateVersion, informational: informational,
+                releaseNotes: item.notes.releaseNotes(feed: feed))
             if let current = best, VersionComparator.compare(comparable, current.version) != .orderedDescending { continue }
             best = (comparable, offer)
         }
@@ -107,7 +108,31 @@ public enum SparkleResolver {
     }
 }
 
+/// What an item says about its release notes. Kept apart from the fields that decide which release is offered, with
+/// limits of its own, so nothing here can make a release eligible, or stop it being.
+private struct AppcastNotes {
+    var text = ""
+    var format = ReleaseNotes.Format.html
+    /// `<sparkle:releaseNotesLink>`: one without a language first, then English, then whichever came first.
+    var link: (url: String, rank: Int)?
+    var fullLink: String?
+    var webPage: String?
+
+    func releaseNotes(feed: URL) -> ReleaseNotes? {
+        func https(_ text: String?) -> URL? {
+            guard let text, let url = URL(string: text, relativeTo: feed)?.absoluteURL, url.isHTTPS else { return nil }
+            return url
+        }
+        // Some feeds link only the whole version history, which starts with the newest version.
+        let notesPage = https(link?.url) ?? https(fullLink)
+        let page = notesPage ?? https(webPage)
+        if let notes = ReleaseNotes.text(text, format: format, page: page) { return notes }
+        return notesPage.map { ReleaseNotes(content: .page($0), page: page) }
+    }
+}
+
 private struct AppcastItem {
+    var notes = AppcastNotes()
     struct Enclosure { var url, length, type: String? }
     var enclosure: Enclosure?
     var minimumUpdateVersion: String?
@@ -155,6 +180,10 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
     /// Inside `<sparkle:informationalUpdate>`, where `<sparkle:belowVersion>` belongs.
     private var inInformational = false
     private var capturing: String?
+    /// The release notes element being read ("description", "releaseNotesLink", "fullReleaseNotesLink" or "link").
+    private var capturingNotes: String?
+    private var notesText = ""
+    private var notesLinkRank = 0
     private var text = ""
     private static let captured: Set<String> = ["version", "shortVersionString", "edSignature", "minimumSystemVersion",
                                                 "minimumUpdateVersion", "maximumSystemVersion", "channel", "os", "hardwareRequirements",
@@ -171,6 +200,7 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
         let name = local(elementName)
         if rootName == nil { rootName = name }
         let sparkle = isSparkle(namespaceURI, qName, elementName)
+        if current != nil, deltaDepth == 0, capturingNotes == nil { beginNotes(name, sparkle: sparkle, namespaceURI, attributeDict) }
         if !sparkle {
             if name == "item" {
                 current = items.count < 2000 ? AppcastItem() : nil
@@ -210,6 +240,7 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
         let name = local(elementName)
+        if capturingNotes == name { endNotes(name) }
         if isSparkle(namespaceURI, qName, elementName) {
             if name == "deltas", deltaDepth > 0 { deltaDepth -= 1 }
             if name == "informationalUpdate" { inInformational = false }
@@ -220,8 +251,41 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
             }
         } else if name == "item", let item = current {
             if item.enclosure != nil { items.append(item); retained += byteCount(item) }
-            current = nil; capturing = nil; text = ""; inInformational = false
+            current = nil; capturing = nil; text = ""; inInformational = false; capturingNotes = nil; notesText = ""
         }
+    }
+
+    private func beginNotes(_ name: String, sparkle: Bool, _ namespaceURI: String?, _ attributes: [String: String]) {
+        // `description` and `link` are RSS's own; another namespace's (Atom's, a media extension's) are something else.
+        guard sparkle ? name == "releaseNotesLink" || name == "fullReleaseNotesLink"
+                      : (namespaceURI ?? "").isEmpty && (name == "description" || name == "link") else { return }
+        capturingNotes = name; notesText = ""
+        var language: String?, format: String?
+        for (key, value) in attributes {
+            if local(key) == "lang" { language = value.lowercased() } else if local(key) == "format" { format = value.lowercased() }
+        }
+        if name == "releaseNotesLink" { notesLinkRank = language == nil ? 0 : language!.hasPrefix("en") ? 1 : 2 }
+        if name == "description" { current?.notes.format = format == "plain-text" ? .plain : format == "markdown" ? .markdown : .html }
+    }
+
+    private func endNotes(_ name: String) {
+        let value = notesText.trimmingCharacters(in: .whitespacesAndNewlines)
+        capturingNotes = nil; notesText = ""
+        guard !value.isEmpty else { return }
+        if name == "description" { current?.notes.text = value; return }
+        guard value.utf8.count <= 4096 else { return }
+        switch name {
+        case "releaseNotesLink": if notesLinkRank < current?.notes.link?.rank ?? 3 { current?.notes.link = (value, notesLinkRank) }
+        case "fullReleaseNotesLink": current?.notes.fullLink = value
+        default: current?.notes.webPage = value
+        }
+    }
+
+    /// Keeps the start of notes that are too long.
+    private func addNotes(_ string: String) {
+        guard capturingNotes != nil else { return }
+        let room = ReleaseNotes.maxTextBytes - notesText.utf8.count
+        if string.utf8.count <= room { notesText += string } else if room > 0 { notesText += String(decoding: string.utf8.prefix(room), as: UTF8.self) }
     }
 
     // Element-form values apply only when the enclosure attribute form did not supply them.
@@ -251,6 +315,7 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
+        addNotes(string)
         guard capturing != nil else { return }
         guard text.utf8.count + string.utf8.count <= 4096 else {
             capturing = nil; text = ""; return
@@ -258,7 +323,10 @@ private final class AppcastCollector: NSObject, XMLParserDelegate {
         text += string
     }
     func parser(_ parser: XMLParser, foundCDATA block: Data) {
-        guard capturing != nil else { return }
+        guard capturing != nil else {
+            if capturingNotes != nil { addNotes(String(decoding: block, as: UTF8.self)) }
+            return
+        }
         guard let string = String(data: block, encoding: .utf8) else { reject(parser); return }
         self.parser(parser, foundCharacters: string)
     }

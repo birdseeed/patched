@@ -308,14 +308,12 @@ extension UpdateInstaller {
     }
 
     func privilegedRollback(_ target: InstallTarget, quitIfRunning: Bool, consent: AdminConsent) async throws -> InstallReport {
-        // A rollback is a downgrade, which the helper never does: only macOS's own prompt, when that is switched on.
-        guard consent.path.promptReplacement else {
-            throw InstallRefusal.needsAdmin("\(target.path) is owned by the system; rolling it back needs admin rights")
-        }
-        if let problem = consent.path.session.interactiveProblem() { throw InstallRefusal.needsInteractiveAdmin(problem) }
+        // Without the helper this always ends in macOS's prompt, so find out first whether it can be shown.
+        if !consent.path.helperActive { _ = try promptReplacer(target, consent: consent) }
         let lock = try begin(target)
         defer { withExtendedLifetime(lock) {} }
         let (backup, backupBundle, backupFolder) = try rollbackSource(for: target)
+        let replacer = try rollbackReplacer(target, to: backup, consent: consent)
         return try await cleaningUp(privilegedJournal(.rollback, target: target, format: nil, restoredFrom: backupFolder)) { journal in
             try engine.write(&journal)
             try makePrivilegedStaging(journal, target: target)
@@ -329,8 +327,40 @@ extension UpdateInstaller {
             journal.newShortVersion = staged.shortVersion
             journal.newBuild = staged.build
             return try await privilegedCommit(&journal, target: target, staged: staged, status: .rolledBack,
-                                              quit: quitIfRunning, consent: consent, replacer: consent.path.replacer)
+                                              quit: quitIfRunning, consent: consent, replacer: replacer)
         }
+    }
+
+    /// Who puts the backup back. With the helper: an administrator approves a step back each time, while returning to
+    /// the newer version afterwards is an ordinary upgrade, which it does without asking. Otherwise macOS's own
+    /// replacement prompt, when that is switched on.
+    func rollbackReplacer(_ target: InstallTarget, to backup: BackupRecord, consent: AdminConsent) throws -> any PrivilegedReplacing {
+        if let helper = consent.path.helper, consent.path.helperActive {
+            if HelperPolicy.isUpgrade(newShort: backup.shortVersion, newBuild: backup.build,
+                                      oldShort: target.facts.shortVersion, oldBuild: target.facts.build) {
+                return HelperPrivilegedReplacer(helper: helper)
+            }
+            if backup.replacedByHelper == true {
+                if let problem = consent.path.session.interactiveProblem() { throw InstallRefusal.needsInteractiveAdmin(problem) }
+                let name = (target.name as NSString).deletingPathExtension
+                let version = InstallTarget.versionText(backup.shortVersion, backup.build)
+                return HelperRollbackReplacer(helper: helper, authorizer: consent.path.rollbackAuthorizer,
+                                              prompt: String(localized: "Patched wants to put back \(name) \(version)."))
+            }
+            if !consent.path.promptReplacement {
+                throw InstallRefusal.rollbackNotRecorded("\(target.path) is owned by the system, and the admin helper did not replace this version")
+            }
+        }
+        return try promptReplacer(target, consent: consent)
+    }
+
+    /// macOS's own replacement prompt, when it is switched on and there is someone to answer it.
+    private func promptReplacer(_ target: InstallTarget, consent: AdminConsent) throws -> any PrivilegedReplacing {
+        guard consent.path.promptReplacement else {
+            throw InstallRefusal.needsAdmin("\(target.path) is owned by the system; rolling it back needs admin rights")
+        }
+        if let problem = consent.path.session.interactiveProblem() { throw InstallRefusal.needsInteractiveAdmin(problem) }
+        return consent.path.replacer
     }
 
     /// From a verified staged bundle to a verified result, using admin rights only for the replacement
@@ -357,6 +387,11 @@ extension UpdateInstaller {
             session = try await (replacer ?? consent.path.updateReplacer).authorize()
             // Last look, immediately before the replacement.
             try engine.runningCheck(target.facts.bundleID, [target.path])
+            // Recorded before the replacement, so the backup is marked the same after a crash and `recover`.
+            if session is HelperReplacementSession || session is HelperRollbackSession {
+                journal.viaHelper = true
+                try engine.write(&journal)
+            }
         } catch let crash as SimulatedCrash {
             throw crash
         } catch {
@@ -494,9 +529,23 @@ extension UpdateInstaller {
             if vendor != nil {
                 expected = try vendorPackageOffer(offer, package: artifact.path, target: target, journal: journal,
                                                   reader: consent.path.distributions)
+                // The package may be newer than the version the policies were checked against.
+                if let policy = appPolicies().hold(bundleID: target.facts.bundleID, version: expected.displayVersion) {
+                    throw InstallRefusal.heldByOrganisation(policy.refusalDetail)
+                }
                 // Recorded before Installer opens, so the result (now or in `recover`) is judged against it.
                 journal.offer = StoredOffer(expected)
                 try engine.write(&journal)
+            } else {
+                let policies = appPolicies(), bundleID = target.facts.bundleID
+                if policies.names(bundleID),
+                   let policy = policies.hold(bundleID: bundleID,
+                                              packageVersions: try packageAppVersions(artifact.path, bundleID: bundleID, journal: journal,
+                                                                                      reader: consent.path.distributions),
+                                              listed: offer.displayVersion,
+                                              listingMatchesFile: offer.sha256 != nil || offer.sha512 != nil || offer.edSignature != nil) {
+                    throw InstallRefusal.heldByOrganisation(policy.refusalDetail)
+                }
             }
             let offered = InstallTarget.versionText(expected.displayVersion, expected.buildVersion)
             if options.dryRun {
@@ -509,6 +558,8 @@ extension UpdateInstaller {
                                      relaunched: false, privileged: true,
                                      note: vendor.map { "the developer's installer package from \($0.packageURL.host ?? "?")" })
             }
+            // Looked up before the app is asked to quit, because it may need the network.
+            let packageList = vendor == nil && consent.path.helperActive ? await consent.path.packageList(target.facts.bundleID) : nil
             let wasRunning = try await ensureNotRunning(target, quit: options.quitIfRunning, allowHelpers: true)
             var backupProblem: String?
             do {
@@ -546,7 +597,7 @@ extension UpdateInstaller {
             let waited: InstallerWaitResult
             if consent.path.helperActive, let helper = consent.path.helper {
                 do {
-                    try await helper.installPackage(at: artifact.path, forApplicationAt: target.path)
+                    try await helper.installPackage(at: artifact.path, forApplicationAt: target.path, list: packageList)
                 } catch {
                     // Judged from the disk, as after Apple's Installer: only an untouched app means nothing happened.
                     if case .untouched = engine.judgePackage(journal) {
@@ -620,7 +671,7 @@ extension UpdateInstaller {
     func packageFromDiskImage(_ image: String, named name: String, mountPoint: String, into directory: String) throws -> DownloadedArtifact {
         guard let name = UpdateOffer.packageFileName(name) else { throw InstallRefusal.packageMalformed("bad package name") }
         try FileSafety.makeFreshPrivateDirectory(mountPoint)
-        try Unpacker.attachDiskImage(image, at: mountPoint)
+        try Unpacker.attachDiskImage(image, at: mountPoint, licensedCopyBudget: unpackBudget)
         let out = directory + "/artifact.pkg"
         var failure: Error?
         do { try SafeFileCopy.copyRegularFile(mountPoint + "/" + name, to: out, maxBytes: HelperPolicy.maxPackageBytes) }
@@ -641,6 +692,22 @@ extension UpdateInstaller {
         guard case .success(true) = newer else {
             throw InstallRefusal.notNewer("\((path as NSString).lastPathComponent) is now \(InstallTarget.versionText(now.shortVersion, now.build)), and the package holds \(expected.displayVersion), which is not newer")
         }
+    }
+
+    /// The versions of `bundleID` a verified package says it installs: from `<bundle>` entries in its Distribution and
+    /// its components' PackageInfo. The package's own version (`pkg-ref`) is left out, because some developers leave it
+    /// at a fixed label. Empty when it names none.
+    func packageAppVersions(_ package: String, bundleID: String, journal: TransactionJournal,
+                            reader: any PackageDistributionReading) throws -> [String] {
+        guard let downloadDir = journal.downloadDir else { throw InstallRefusal.journal("no download folder") }
+        let scratch = downloadDir + "/distribution"
+        try FileSafety.makeFreshPrivateDirectory(scratch)
+        // A component package has no Distribution; its PackageInfo is still read below.
+        let distribution = (try? reader.distribution(ofPackageAt: package, scratch: scratch))
+            .flatMap { try? PackageDistribution.versions(in: $0, bundleID: bundleID) }
+        let components = PackageDistribution.componentVersions(expandedAt: scratch + "/expanded", bundleID: bundleID)
+        try FileSafety.removeTree(scratch, within: locations.downloads)
+        return (distribution?.bundles ?? []) + components
     }
 
     /// Reads the verified package's Distribution in a private folder under this transaction's downloads, removes

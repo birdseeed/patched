@@ -24,6 +24,14 @@ public struct AppStoreRecord: Sendable, Equatable {
     /// False for an iPhone/iPad listing (kind "software"). Its version may follow the iOS numbering rather than
     /// the Mac app's, so it is never used to claim an update; it only confirms "up to date" on an exact match.
     public var isMacListing: Bool = true
+    /// What's new in this version, as the developer wrote it for the App Store.
+    public var releaseNotes: ReleaseNotes?
+
+    func isSameListing(as other: AppStoreRecord) -> Bool {
+        var a = self, b = other
+        a.releaseNotes = nil; b.releaseNotes = nil
+        return a == b
+    }
 }
 
 /// Latest-version lookup through `https://itunes.apple.com/lookup`. Only bundle IDs of App Store apps are sent,
@@ -121,9 +129,10 @@ public enum AppStoreResolver {
             var record = AppStoreRecord(bundleID: bundleID, trackID: trackID, version: version, trackViewURL: view,
                                         minimumOSVersion: item["minimumOsVersion"] as? String)
             record.isMacListing = kind == "mac-software"
-            // Identical duplicates are one listing; differing ones make the app's status order-dependent, so refuse it.
+            record.releaseNotes = .text(item["releaseNotes"] as? String, format: .plain, page: view)
+            // Identical duplicates are one listing (whatever their notes say); differing ones make the app's status order-dependent, so refuse it.
             if lookup.conflicts.contains(key) { continue }
-            if let existing = lookup.records[key], existing != record {
+            if let existing = lookup.records[key], !existing.isSameListing(as: record) {
                 lookup.records[key] = nil; lookup.conflicts.insert(key); continue
             }
             lookup.records[key] = record

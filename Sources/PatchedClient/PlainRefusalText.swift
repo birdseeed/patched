@@ -72,10 +72,16 @@ public enum PlainRefusalText {
             return String(localized: "There is no earlier version of \(app) to go back to.")
         case .rollbackUnsupported:
             return String(localized: "\(app) was updated with an installer package, which Patched can't undo.")
+        case .rollbackNotRecorded:
+            return String(localized: "\(app) has changed since Patched updated it, so Patched can't put the earlier version back. Nothing was changed.")
         case .updatedItself:
             return String(localized: "\(app) updated itself while Patched was working, so Patched left its new version in place.")
         case .destinationExists:
             return String(localized: "\(app) is already installed there, so nothing was changed.")
+        case .needsNewerMacOS(let version):
+            return String(localized: "\(app) needs macOS \(version) or later. Nothing was changed.")
+        case .heldByOrganisation:
+            return String(localized: "Your organisation doesn't allow this version of \(app). Nothing was changed.")
         default:
             return installing ? String(localized: "\(app) couldn't be installed. Nothing was changed.")
                               : String(localized: "\(app) couldn't be updated. Nothing was changed.")

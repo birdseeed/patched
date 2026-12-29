@@ -53,8 +53,8 @@ Create a local release archive, checksum and signature with:
 
 ```sh
 /bin/bash scripts/release.sh
-(cd dist && shasum -a 256 -c Patched-0.7.0.zip.sha256)
-(cd dist && shasum -a 256 -c Patched-0.7.0.dmg.sha256)
+(cd dist && shasum -a 256 -c Patched-0.7.1.zip.sha256)
+(cd dist && shasum -a 256 -c Patched-0.7.1.dmg.sha256)
 ```
 
 This produces `dist/Patched-<version>.zip`, `.zip.sha256` and `.zip.sig`, and a
@@ -199,9 +199,10 @@ example `0.6.5`.
 1. **Bump the version.** Set `VERSION` to `X` and update the version in the
    `dist/Patched-X.*` paths in this README. Commit on a `release/X` branch.
 2. **Sign the catalogue, if it changed.** If `catalogue/catalogue.json`,
-   `catalogue/security-fixes.json` or `catalogue/github-apps.json` changed since the last release, bump that
+   `catalogue/security-fixes.json`, `catalogue/github-apps.json` or `catalogue/install-catalogue.json` changed
+   since the last release, bump that
    file's `serial` (and `expires` if it is close), then run
-   `/bin/bash scripts/sign-catalogue.sh` (it signs all three) and commit each file
+   `/bin/bash scripts/sign-catalogue.sh` (it signs all four) and commit each file
    with its `.sig`. Patched never accepts a lower serial.
 3. **Verify.** Run `./scripts/verify.sh` and get it green. Run it on its own, not
    alongside another verify: parallel runs cause false Vision failures.
@@ -276,7 +277,8 @@ example `0.6.5`.
       doesn't have the Xcode in `packaging/xcode-version.txt` yet, the files
       differ; it passes once GitHub adds that Xcode.
     - The raw `catalogue/catalogue.json`, `catalogue/security-fixes.json`,
-      `catalogue/github-apps.json` and their `.sig` files on the public `main` match the signed copies.
+      `catalogue/github-apps.json`, `catalogue/install-catalogue.json` and their `.sig` files on the public
+      `main` match the signed copies, and `catalogue/icons/` is there too.
     - `brew info --cask birdseeed/patched/patched` shows `X`.
     - `https://patched.im` shows `X`, and `https://patched.im/download` redirects
       to the `vX` disk image and returns 200.
@@ -290,6 +292,11 @@ example `0.6.5`.
     pages, the screenshots, and the GitHub repository's description and README
     can all go out of date. Step 5d in the website's `AGENTS.md` has the list.
     Prepare these changes with step 10, so they go live together.
+14. **Check the feature table** (Andy, 26 December 2026: every release). Go
+    through the feature table on patched.im row by row against what this release
+    ships: add a row for each new feature, correct rows that changed, and remove
+    anything Patched no longer does. List only what is in the released build.
+    Prepare this with step 10 too.
 
 ## Flagging a security fix
 
@@ -333,3 +340,41 @@ release of Patched is needed to add one.
 
 A GitHub source must never go in `catalogue/catalogue.json`: released copies of
 Patched that do not know the kind would reject the whole catalogue.
+
+## Adding an app to the install catalogue
+
+`catalogue/install-catalogue.json` lists the apps people can install from the
+Catalogue screen. No release of Patched is needed to change it.
+
+1. In the staging VM, run `scripts/record-install-catalogue.sh <folder> <cask>`.
+   It reads the bundle ID, Team ID, signer's name, notarisation, version and icon
+   from the real app. Use only what it prints: a first install is checked
+   against that Team ID and nothing else. Check that the signer is the developer
+   you expect.
+   For an app that comes as an installer package, `installerTeamID` must equal
+   `teamID`, `installerGatekeeper` must be `Notarized Developer ID`, and the
+   entry gets `packageApp`, the app's name from `installPath`. If the package's
+   Distribution has no `<bundle>` with the app's ID, add `packageID`, the
+   `pkg-ref` that carries the app's version.
+   The script says whether it does (`namesApp`) and lists the parts'
+   identifiers and versions (`packageIDs`).
+   Leave out a package whose app reports another version than the cask: step 3
+   doesn't check packages for being offered the same update for ever.
+2. Add the app, with `description` in English and Simplified Chinese (say if it
+   needs an account or a licence), one of the categories the checks list, and
+   the icon's SHA-256. Copy the icon to `catalogue/icons/<bundle ID>.png`.
+   If `scripts/scan-internal.sh` takes a run of its pixels for an email
+   address, save the icon again with other PNG row filters rather than add an
+   exception.
+3. In the VM, run `swift run update-installer-checks --install-catalogue
+   catalogue/install-catalogue.json`. It installs every app in the list into a
+   temporary folder with all of Patched's own checks. Name bundle IDs after the
+   path to try only those. Packages are downloaded and checked, not installed,
+   because that needs an administrator's password.
+4. Bump `serial` (and `expires` if it is close), run
+   `/bin/bash scripts/sign-catalogue.sh`, then `./scripts/verify.sh`.
+5. Merge, then copy the file, its `.sig` and `catalogue/icons/` to the public
+   repository's `main`, icons first. Copies of Patched pick it up within a day.
+
+If a developer changes Team ID, installs of that app are refused until the list
+is corrected. Record it again, and find out why before trusting the new one.

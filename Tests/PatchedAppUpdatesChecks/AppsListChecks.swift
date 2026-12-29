@@ -164,6 +164,22 @@ private func noSourceOutcome(_ name: String, _ reason: NoSourceReason, id: Strin
         try expect(UpdateSource.githubRelease(repository: GitHubRepository("a/b")!).kind == "github", "the GitHub badge's kind")
     }
 
+    check("apps list: an App Store copy says App Store, even when the catalogue looks its version up at Homebrew") {
+        func word(appStore: Bool) -> InstalledApp {
+            InstalledApp(name: "Word", path: "/Fake/Word.app", bundleID: "com.microsoft.Word", shortVersion: "16.118.1",
+                         build: "16.118.1", isAppStore: appStore)
+        }
+        let cask = UpdateSource.homebrewCask(token: "microsoft-word")
+        for (appStore, badge, detail) in [(true, "App Store", ""), (false, "Homebrew", "microsoft-word")] {
+            let controller = makeController(outcomes: [outcome(word(appStore: appStore), .upToDate, source: cask)])
+            await runCheck(controller)
+            let row = try controller.rows.first.unwrap()
+            try expect(row.sourceBadge == badge, "badge: \(row.sourceBadge ?? "-"), expected \(badge)")
+            let cells = AppsListCSV.text(controller.rows).components(separatedBy: "\r\n")[1].components(separatedBy: ",")
+            try expect(cells[6] == badge && cells[7] == detail, "export: \(cells)")
+        }
+    }
+
     check("apps list: only a real, still-listed .app folder can be revealed") {
         let base = URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath()
             .appendingPathComponent("patched-applist-\(UUID().uuidString)")

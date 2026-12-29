@@ -486,6 +486,23 @@ private func available(_ name: String, _ version: String = "2.0") -> AppCheckOut
         try expect(e.rig.controller.rows.allSatisfy { $0.status == .upToDate }, "rows: \(e.rig.controller.rows.map(\.status))")
     }
 
+    check("enforced: the countdown quits nothing while the organisation's app policies can't be read") {
+        let e = enforcedRig([available("OpenOne")], deferrals: 1, countdown: 1)
+        e.rig.scheduler.start(); await e.rig.settle()
+        e.enforced.notNow()
+        try await e.nextDay(12)
+        try expect(e.prompt?.isFinal == true, "no final question")
+        e.rig.controller.readAppPolicies = { AppPolicies(policies: [], problems: [AppPolicies.unreadableText], unreadable: true) }
+        try await e.tick(60)
+        try expect(!e.installs.contains { $0.hasSuffix("quit=true") } && e.prompt == nil, "at zero: \(e.installs), \(String(describing: e.prompt))")
+        // Nor is the question asked again until they can be read.
+        try await e.laterCheck()
+        try expect(e.prompt == nil, "asked while the policies can't be read")
+        e.rig.controller.readAppPolicies = { .none }
+        try await e.laterCheck()
+        try expect(e.prompt?.isFinal == true, "not asked again once they could be read")
+    }
+
     check("enforced: Update Now with deferrals left quits and updates at once, and is not a final-deferral quit") {
         let e = enforcedRig([available("OpenOne")], deferrals: 3)
         e.rig.scheduler.start(); await e.rig.settle()

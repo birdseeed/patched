@@ -21,11 +21,14 @@ public struct SelfServiceEntry: Sendable, Equatable {
     public enum Source: Sendable, Equatable {
         case sparkle(feed: URL)
         case homebrewCask(token: String)
+        /// Only in Patched's own install catalogue: an organisation's entry has no key for it.
+        case githubRelease(repository: GitHubRepository, assetPrefix: String? = nil)
 
         public var updateSource: UpdateSource {
             switch self {
             case .sparkle(let feed): return .sparkle(feed: feed)
             case .homebrewCask(let token): return .homebrewCask(token: token)
+            case .githubRelease(let repository, let prefix): return .githubRelease(repository: repository, assetPrefix: prefix)
             }
         }
     }
@@ -40,11 +43,29 @@ public struct SelfServiceEntry: Sendable, Equatable {
     public let source: Source
     /// Shown, never installed: the app expects /Applications, which needs admin rights.
     public let needsAdmin: Bool
+    /// Only in Patched's own install catalogue: the app comes as an installer package, which gives it this name in /Applications.
+    public let packageApp: String?
+    /// The identifier its package goes by, where the package doesn't name the app's bundle ID.
+    public let packageID: String?
 
     public init(name: String, description: String? = nil, category: String? = nil, teamID: String, bundleID: String? = nil,
-                source: Source, needsAdmin: Bool = false) {
+                source: Source, needsAdmin: Bool = false, packageApp: String? = nil, packageID: String? = nil) {
         self.name = name; self.description = description; self.category = category; self.teamID = teamID
         self.bundleID = bundleID; self.source = source; self.needsAdmin = needsAdmin
+        self.packageApp = packageApp; self.packageID = packageID
+    }
+
+    /// An app in Patched's own install catalogue, described in `language`. Nil for a source that can't be installed from.
+    public init?(_ app: InstallCatalogue.App, language: String, category: String? = nil) {
+        let source: Source
+        switch app.source {
+        case .sparkle(let feed): source = .sparkle(feed: feed)
+        case .homebrewCask(let token): source = .homebrewCask(token: token)
+        case .githubRelease(let repository, let prefix): source = .githubRelease(repository: repository, assetPrefix: prefix)
+        case .electron, .appStore: return nil
+        }
+        self.init(name: app.name, description: app.description(language: language), category: category ?? app.category, teamID: app.teamID,
+                  bundleID: app.bundleID, source: source, packageApp: app.packageApp, packageID: app.packageID)
     }
 }
 
@@ -62,6 +83,15 @@ public struct SelfServiceCatalogueItem: Sendable, Equatable, Identifiable {
     /// The entry's name when it had a usable one, otherwise "Entry <n>".
     public let name: String
     public let validity: Validity
+
+    init(id: String, index: Int, name: String, validity: Validity) {
+        self.id = id; self.index = index; self.name = name; self.validity = validity
+    }
+
+    /// A row for an app in Patched's own install catalogue.
+    public init(publicEntry entry: SelfServiceEntry, index: Int) {
+        self.init(id: "public:\(entry.bundleID ?? entry.name)", index: index, name: entry.name, validity: .valid(entry))
+    }
 
     public var entry: SelfServiceEntry? { if case .valid(let entry) = validity { return entry }; return nil }
 }
@@ -103,6 +133,7 @@ public enum SelfServiceCatalogue: Sendable, Equatable {
                     switch entry.source {
                     case .sparkle(let feed): source = "Sparkle " + feed.absoluteString
                     case .homebrewCask(let token): source = "Homebrew " + token
+                    case .githubRelease(let repository, _): source = "GitHub " + repository.description
                     }
                     let bundle = entry.bundleID.map { ", bundle ID \($0)" } ?? ""
                     let admin = entry.needsAdmin ? ", needs admin rights (shown, not installed)" : ""
@@ -255,13 +286,16 @@ public enum SelfServiceCatalogue: Sendable, Equatable {
 }
 
 /// Finds the newest version of a catalogue entry. Runs only when the user chooses Install: listing never calls it.
-/// Uses the same Sparkle and Homebrew resolvers as update checks, with no installed version to compare against.
+/// Uses the same resolvers as update checks, with no installed version to compare against.
 public enum SelfServiceResolver {
     public static func resolve(_ entry: SelfServiceEntry, fetcher: any HTTPFetching,
                                environment: HostEnvironment = .current) async -> Result<UpdateOffer, RefusalReason> {
         switch entry.source {
         case .sparkle(let feed): return await SparkleResolver.resolve(feed: feed, fetcher: fetcher, environment: environment)
         case .homebrewCask(let token): return await HomebrewResolver.resolve(token: token, fetcher: fetcher, environment: environment)
+        case .githubRelease(let repository, let prefix):
+            return await GitHubReleaseResolver.resolve(repository: repository, assetPrefix: prefix,
+                                                       releases: GitHubReleaseStore(fetcher: fetcher), environment: environment)
         }
     }
 }

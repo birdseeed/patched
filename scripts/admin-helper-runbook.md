@@ -44,7 +44,19 @@ install an older notarised app with `sudo ditto` and `sudo chown -R root:wheel`)
 - Managed `AdminHelperEnabled` false (`sudo defaults write "/Library/Managed Preferences/im.patched.app" AdminHelperEnabled -bool false`,
   for testing only): the switch is locked off and the helper is removed at the next launch.
 
-## 4. Clean up
+## 4. Rolling back
+
+After section 2, on the app the helper just updated:
+
+1. Choose **Roll back**. macOS asks for an administrator's password, naming the app and version. Cancel:
+   nothing changes, and the app reopens if it was open.
+2. Roll back again and approve. The old version is there, still owned by root, and the row offers to
+   roll "back" to the newer one, which needs no password.
+3. Update again, then replace the app by hand with another version. Roll back is refused and nothing
+   changes.
+4. As a standard user, the prompt wants an administrator's name as well as a password.
+
+## 5. Clean up
 
 Switch the helper off in Settings (or uninstall Patched), then
 `sudo rm -rf "/Library/Application Support/Patched/Helper"`.

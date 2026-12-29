@@ -75,8 +75,11 @@ public struct BundleFacts: Sendable, Equatable {
     public let build: String?
     /// Sparkle `SUPublicEDKey` (base64), if the bundle has one.
     public let sparklePublicEDKey: String?
+    /// `LSMinimumSystemVersion`: the oldest macOS the app opens on.
+    public let minimumSystemVersion: String?
 
-    public init(bundleID: String, shortVersion: String?, build: String?, sparklePublicEDKey: String?) {
+    public init(bundleID: String, shortVersion: String?, build: String?, sparklePublicEDKey: String?, minimumSystemVersion: String? = nil) {
+        self.minimumSystemVersion = minimumSystemVersion
         self.bundleID = bundleID; self.shortVersion = shortVersion; self.build = build
         self.sparklePublicEDKey = sparklePublicEDKey
     }
@@ -101,7 +104,8 @@ public struct BundleFacts: Sendable, Equatable {
         // The same fallback the inventory uses, so an app read that way can be matched and checked when installed.
         let shortOrInfo = short ?? (build == nil ? InfoPlistVersion.fromGetInfoString(text("CFBundleGetInfoString")) : nil)
         return BundleFacts(bundleID: id, shortVersion: shortOrInfo, build: build,
-                           sparklePublicEDKey: plist["SUPublicEDKey"] == nil ? nil : (plist["SUPublicEDKey"] as? String ?? ""))
+                           sparklePublicEDKey: plist["SUPublicEDKey"] == nil ? nil : (plist["SUPublicEDKey"] as? String ?? ""),
+                           minimumSystemVersion: text("LSMinimumSystemVersion"))
     }
 
     /// Bundle IDs become path components of the backup folder, so they must be plain.

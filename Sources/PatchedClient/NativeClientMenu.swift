@@ -55,12 +55,13 @@ extension AppUpdatesController {
         let source = displayedRows
         func group(_ row: AppUpdateRow) -> Int {
             if row.isAppStoreUpdate { return 3 }
-            if row.status == .packageUnsupported || row.status == .notInstallable { return 2 }
+            if row.status == .packageUnsupported || row.status == .notInstallable || row.isHeld { return 2 }
             return row.kindNote != nil ? 1 : 0
         }
-        // Every update on offer is listed, including ones Patched cannot install itself.
+        // Every update on offer is listed, including ones Patched cannot install itself or the organisation holds.
         let waiting = source.filter {
             $0.status == .updateAvailable || $0.status == .appStoreUpdate || $0.status == .packageUnsupported || $0.status == .notInstallable
+                || $0.status == .held
         }
         let ordered = waiting.enumerated().sorted {
             let (a, b) = (group($0.element), group($1.element))
@@ -101,7 +102,10 @@ extension AppUpdatesController {
         else if catalogueError != nil { header = String(localized: "Couldn't check for updates") }
         else if keptOffline > 0 { header = String(localized: "Couldn't re-check (offline)") }
         else if stale > 0 { header = String(localized: "Check again to confirm") }
-        else if hasChecked { header = String(localized: "Up to date") }
+        else if hasChecked {
+            header = String(localized: "Up to date")
+            note = Self.skippedNote(source.filter(\.isSkipped).count)
+        }
         else { header = String(localized: "No update check yet") }
         // The check time belongs only beside a result the check settled.
         let timeFits = phase != .checking && (!waiting.isEmpty || (failed == 0 && catalogueError == nil && keptOffline == 0))

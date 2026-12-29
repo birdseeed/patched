@@ -3,7 +3,7 @@ import AppKit
 import UniformTypeIdentifiers
 import PatchedShell
 
-/// The Available screen: the apps an organisation approved, which a standard user can install into ~/Applications.
+/// The Available screen, listing the apps an organisation approved, or the Catalogue screen, listing Patched's own.
 /// Looks and behaves like the Updates list. Once an app is installed it appears in Updates as normal.
 public struct AvailableView: View {
     @ObservedObject private var controller: SelfServiceController
@@ -18,7 +18,12 @@ public struct AvailableView: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(verbatim: controller.summaryText).font(.body.weight(.semibold))
                     .fixedSize(horizontal: false, vertical: true)
+                if controller.isFetching { ProgressView().controlSize(.small) }
                 Spacer(minLength: 8)
+            }
+            if controller.isPublic {
+                Text(verbatim: SelfServiceController.publicIntroText).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let problem = controller.catalogueProblem {
                 HStack(spacing: 10) {
@@ -47,7 +52,7 @@ public struct AvailableView: View {
         }
         .padding(MarginScrollView<EmptyView>.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .task { await controller.reload() }
+        .task { await controller.reload(fetching: true) }
         // A reload can remove the chosen category; go back to All rather than show an empty list.
         .onChange(of: controller.categories) { categories in
             if let chosen = category, !categories.contains(chosen) { category = nil }
@@ -79,6 +84,9 @@ public struct AvailableView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 6)
         }
+        if controller.canRetryLoading {
+            Button("Try Again") { Task { await controller.reload(fetching: true) } }
+        }
         Spacer(minLength: 0)
     }
 }
@@ -86,12 +94,13 @@ public struct AvailableView: View {
 private struct AvailableRowView: View {
     let row: SelfServiceRow
     @ObservedObject var controller: SelfServiceController
+    @State private var catalogueIcon: NSImage?
 
-    /// The system's own generic application icon: there is no icon URL to fetch before install.
+    /// The system's own generic application icon, for an organisation's entry (which has no icon) and until one is loaded.
     private static let genericAppIcon = NSWorkspace.shared.icon(for: .applicationBundle)
 
     private var unavailable: Bool {
-        switch row.state { case .needsAdmin, .invalid: return true; default: return false }
+        switch row.state { case .needsAdmin, .needsHelper, .invalid: return true; default: return false }
     }
 
     var body: some View {
@@ -126,23 +135,27 @@ private struct AvailableRowView: View {
         .accessibilityElement(children: .contain)
     }
 
-    /// Before install there is no icon URL to use, so a generic app icon stands in; an app installed just now shows its own.
+    /// An app installed just now shows its own icon.
     @ViewBuilder private var icon: some View {
         if let path = row.installedPath {
             AppIconView(path: path, fallback: nil, provider: WorkspaceAppIconProvider.shared, size: 40, revision: "")
         } else {
-            Image(nsImage: Self.genericAppIcon).resizable().interpolation(.high)
+            Image(nsImage: catalogueIcon ?? Self.genericAppIcon).resizable().interpolation(.high)
                 .frame(width: 40, height: 40).opacity(unavailable ? 0.6 : 1)
+                .task(id: row.id) { catalogueIcon = await controller.icon(for: row).flatMap(NSImage.init(data:)) }
         }
     }
 
     @ViewBuilder private var statusLine: some View {
         switch row.state {
+        case .available where row.entry?.packageApp != nil:
+            Text(verbatim: SelfServiceRow.packageText).font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         case .available:
             EmptyView()
         case .installed, .done:
             Text(verbatim: SelfServiceController.installedHereText).font(.callout).foregroundStyle(.secondary)
-        case .needsAdmin, .invalid:
+        case .needsAdmin, .needsHelper, .invalid:
             Text(verbatim: row.statusText).font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         case .installing:

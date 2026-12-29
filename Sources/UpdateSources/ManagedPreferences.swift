@@ -36,12 +36,16 @@ public enum ManagedPreferenceKeys {
         "AutomaticUpdatesTime",
         "AutomaticSelfUpdatesEnabled",
         "AppUpdateWaitDays",
+        "AllowSkippingVersions",
+        "AppPolicies",
         "OpenAppDeferrals",
         "OpenAppCountdownMinutes",
         "AdminHelperEnabled",
         "HomebrewRecords",
         "HomebrewPackages",
+        "InstallCatalogueEnabled",
         "SelfServiceCatalogue",
+        "StatusReport",
         "setupCompleted",
     ]
 }

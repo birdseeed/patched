@@ -31,6 +31,9 @@ public enum HelperLocations {
         return path
     }
 
+    /// Which versions the helper replaced, for rolling back (HelperRollback.swift).
+    public static let rollbackRecords = root + "/rollback"
+
     static func remove(_ path: String) {
         guard path.hasPrefix(root + "/") else { return }
         try? FileManager.default.removeItem(atPath: path)
@@ -72,6 +75,8 @@ public final class HelperService: @unchecked Sendable {
     let packages: any PackageVerifying
     let distributions: any PackageDistributionReading
     let run: SystemPackageVerifier.Runner
+    let grants: any RollbackGrantChecking
+    let ledger: HelperRollbackLedger
     /// The apps that may move from the App Store to their developer's own version (AppStoreSwap.swift).
     let appStoreSwaps: [AppStoreSwap]
     let appStoreMoves = AppStoreMoveMemory()
@@ -84,9 +89,11 @@ public final class HelperService: @unchecked Sendable {
     public init(verifier: any CodeVerifying = SystemCodeVerifier(), packages: any PackageVerifying = SystemPackageVerifier(),
                 distributions: any PackageDistributionReading = SystemPackageDistributionReader(),
                 run: @escaping SystemPackageVerifier.Runner = { ProcessRunner.run($0, $1, timeout: $2) },
+                grants: any RollbackGrantChecking = SystemRollbackGrantCheck(),
+                ledger: HelperRollbackLedger = HelperRollbackLedger(directory: HelperLocations.rollbackRecords),
                 appStoreSwaps: [AppStoreSwap] = AppStoreSwaps.all) {
         self.verifier = verifier; self.packages = packages; self.distributions = distributions; self.run = run
-        self.appStoreSwaps = appStoreSwaps
+        self.grants = grants; self.ledger = ledger; self.appStoreSwaps = appStoreSwaps
     }
 
     func exclusive<T>(_ body: () throws -> T) throws -> T {
@@ -102,38 +109,63 @@ public final class HelperService: @unchecked Sendable {
 
     /// `caller` is the connecting process's effective uid: the staged bundle must belong to it.
     public func replaceApplication(at target: String, withStagedBundleAt staged: String, caller: uid_t) throws {
+        try exclusive { try replace(target, with: staged, caller: caller, rollingBack: false) }
+    }
+
+    /// Puts back the version the helper last replaced at `target`. The administrator's approval is checked first, so
+    /// without one a caller learns nothing and nothing is copied.
+    public func rollBackApplication(at target: String, toBundleAt staged: String, grant: Data, caller: uid_t) throws {
         try exclusive {
-            try HelperPolicy.checkSource(staged, suffix: ".app")
-            try FileSafety.requireNoSymlinks(staged)
-            guard let stagedInfo = FileSafety.lstatInfo(staged), FileSafety.isDirectory(stagedInfo), stagedInfo.st_uid == caller else {
-                throw InstallRefusal.unsafePath("\(staged) is not an app folder belonging to the caller")
-            }
-            let installed = try HelperInstalledApp.read(target, verifier: verifier)
-            let work = try HelperLocations.freshWorkFolder()
-            defer { HelperLocations.remove(work) }
-            let copy = try ownCopy(of: staged, for: target, in: work, owner: installed.owner, group: installed.group,
-                                   device: installed.identity.device)
+            try grants.check(grant)
+            try replace(target, with: staged, caller: caller, rollingBack: true)
+        }
+    }
 
-            // The helper's own checks, on its own copy.
-            try FileSafety.requireContainedSymlinks(copy)
-            let new = try BundleFacts.read(bundleAt: copy)
-            guard new.bundleID == installed.facts.bundleID else {
-                throw InstallRefusal.signatureInvalid("the update is \(new.bundleID), the installed app is \(installed.facts.bundleID)")
-            }
-            try verifier.verifySignature(ofBundleAt: copy, teamID: installed.team)
-            try verifier.assessGatekeeper(ofBundleAt: copy)
-            let newHash = Self.cdhash(copy)
-            let upgrade = HelperPolicy.isUpgrade(newShort: new.shortVersion, newBuild: new.build,
-                                                 oldShort: installed.facts.shortVersion, oldBuild: installed.facts.build)
-            if !upgrade && !isRestore(target: target, cdhash: newHash) {
-                throw InstallRefusal.notNewer("\(InstallTarget.versionText(new.shortVersion, new.build)) is not newer than the installed \(InstallTarget.versionText(installed.facts.shortVersion, installed.facts.build))")
-            }
-            let oldHash = Self.cdhash(target)
+    private func replace(_ target: String, with staged: String, caller: uid_t, rollingBack: Bool) throws {
+        try HelperPolicy.checkSource(staged, suffix: ".app")
+        try FileSafety.requireNoSymlinks(staged)
+        guard let stagedInfo = FileSafety.lstatInfo(staged), FileSafety.isDirectory(stagedInfo), stagedInfo.st_uid == caller else {
+            throw InstallRefusal.unsafePath("\(staged) is not an app folder belonging to the caller")
+        }
+        let installed = try HelperInstalledApp.read(target, verifier: verifier)
+        let installedHash = Self.cdhash(target)
+        let record = !rollingBack ? nil
+            : try HelperPolicy.checkRollBack(ledger.read(target), bundleID: installed.facts.bundleID, teamID: installed.team,
+                                             installedCDHash: installedHash.map(Self.hex))
+        let work = try HelperLocations.freshWorkFolder()
+        defer { HelperLocations.remove(work) }
+        let copy = try ownCopy(of: staged, for: target, in: work, owner: installed.owner, group: installed.group,
+                               device: installed.identity.device)
 
-            try swapIntoPlace(target, from: work, replacing: installed.identity) {
-                try verifier.verifySignature(ofBundleAt: target, teamID: installed.team)
-            }
-            if let oldHash { lock.withLock { replaced[target] = (oldHash, Date()) } }
+        // The helper's own checks, on its own copy.
+        try FileSafety.requireContainedSymlinks(copy)
+        let new = try BundleFacts.read(bundleAt: copy)
+        guard new.bundleID == installed.facts.bundleID else {
+            throw InstallRefusal.signatureInvalid("the update is \(new.bundleID), the installed app is \(installed.facts.bundleID)")
+        }
+        try verifier.verifySignature(ofBundleAt: copy, teamID: installed.team)
+        try verifier.assessGatekeeper(ofBundleAt: copy)
+        let newHash = Self.cdhash(copy)
+        if let record { try HelperPolicy.checkRestored(digest: BundleDigest.sha256Hex(ofTreeAt: copy), against: record) }
+        let upgrade = HelperPolicy.isUpgrade(newShort: new.shortVersion, newBuild: new.build,
+                                             oldShort: installed.facts.shortVersion, oldBuild: installed.facts.build)
+        let restoring = !upgrade && isRestore(target: target, cdhash: newHash)
+        if !upgrade && !restoring && record == nil {
+            throw InstallRefusal.notNewer("\(InstallTarget.versionText(new.shortVersion, new.build)) is not newer than the installed \(InstallTarget.versionText(installed.facts.shortVersion, installed.facts.build))")
+        }
+
+        try swapIntoPlace(target, from: work, replacing: installed.identity) {
+            try verifier.verifySignature(ofBundleAt: target, teamID: installed.team)
+        }
+        if let installedHash { lock.withLock { replaced[target] = (installedHash, Date()) } }
+        // The old app is at `copy` now, where only root can change it. Remember it for one step back, unless this was
+        // itself a step back. Failing to is not a failed update: the version just can't be rolled back.
+        ledger.remove(target)
+        if upgrade, record == nil, let newHash, let digest = try? BundleDigest.sha256Hex(ofTreeAt: copy) {
+            try? ledger.write(HelperRollbackRecord(
+                target: target, bundleID: installed.facts.bundleID, teamID: installed.team,
+                previousShortVersion: installed.facts.shortVersion, previousBuild: installed.facts.build,
+                previousDigest: digest, installedCDHash: Self.hex(newHash)))
         }
     }
 
@@ -174,6 +206,8 @@ public final class HelperService: @unchecked Sendable {
             throw error
         }
     }
+
+    static func hex(_ data: Data) -> String { data.map { String(format: "%02x", $0) }.joined() }
 
     /// The folder that holds `target` (already checked by `HelperPolicy.checkTarget`), opened one component at a time
     /// from /Applications without following a link.
@@ -227,42 +261,92 @@ public final class HelperService: @unchecked Sendable {
 
     // MARK: Installing a package
 
-    public func installPackage(at package: String, forApplicationAt target: String, caller: uid_t) throws {
+    /// `list` is the install catalogue exactly as it was signed, for a package that doesn't name the app. It is optional
+    /// and only ever adds what `HelperPolicy.checkUpdate` finds in it after checking its signature.
+    public func installPackage(at package: String, forApplicationAt target: String, list: SignedInstallCatalogue? = nil, caller: uid_t) throws {
         try exclusive {
-            try HelperPolicy.checkSource(package, suffix: ".pkg")
-            try FileSafety.requireNoSymlinks(package)
+            try checkPackageSource(package)
             let installed = try HelperInstalledApp.read(target, verifier: verifier)
             let work = try HelperLocations.freshWorkFolder()
             defer { HelperLocations.remove(work) }
-            let copy = work + "/update.pkg"
-            try SafeFileCopy.copyRegularFile(package, to: copy, maxBytes: HelperPolicy.maxPackageBytes, expectOwner: caller)
-            // Developer ID Installer from the installed app's team, notarised, flat.
-            try packages.verifyPackage(at: copy, teamID: installed.team)
-            // The package must say which version of the app it installs (its Distribution, or the PackageInfo of one of
-            // its components), and none of those may be older than the installed app: no downgrades.
-            let scratch = work + "/distribution"
-            guard mkdir(scratch, 0o700) == 0 else { throw InstallRefusal.io("cannot create \(scratch)") }
-            let bundleID = installed.facts.bundleID
-            var distribution = PackageDistribution.Versions()
-            do {
-                let data = try distributions.distribution(ofPackageAt: copy, scratch: scratch)
-                distribution = try PackageDistribution.versions(in: data, bundleID: bundleID)
-            } catch let refusal as InstallRefusal where FileSafety.exists(scratch + "/expanded") {
-                // A component package has no Distribution; its PackageInfo is read below.
-                _ = refusal
-            }
-            let found = HelperPolicy.versionsToCheck(
-                distribution: distribution,
-                components: PackageDistribution.componentVersions(expandedAt: scratch + "/expanded", bundleID: bundleID))
-            guard !found.isEmpty else {
-                throw InstallRefusal.packageVersionMismatch("the package does not say which version of \(bundleID) it installs")
-            }
-            for version in found where HelperPolicy.isDowngrade(packageVersion: version, installedShort: installed.facts.shortVersion) {
-                throw InstallRefusal.packageVersionMismatch("the package holds \(bundleID) \(version), older than the installed \(installed.facts.shortVersion ?? "?")")
-            }
-            // Apple's own command-line installer, fixed arguments, to the boot volume only.
-            let result = run("/usr/sbin/installer", ["-pkg", copy, "-target", "/"], 40 * 60)
-            guard result.succeeded else { throw InstallRefusal.installerFailed("installer: \(result.summary)") }
+            let copy = try ownPackage(package, in: work, teamID: installed.team, caller: caller)
+            try checkVersions(of: copy, updating: installed.facts, teamID: installed.team, at: target, in: work, list: list)
+            // Whatever the package leaves behind, it is no longer what the helper's record describes.
+            ledger.remove(target)
+            try runInstaller(copy)
         }
+    }
+
+    // The steps every package request shares. `teamID` and `bundleID` must come from something the helper trusts (the
+    // installed app's verified signature, or a list of its own), never from the caller.
+
+    /// The path is written plainly, names a `.pkg` and goes through no link. Cheap, so requests check it first.
+    func checkPackageSource(_ package: String) throws {
+        try HelperPolicy.checkSource(package, suffix: ".pkg")
+        try FileSafety.requireNoSymlinks(package)
+    }
+
+    /// The helper's own copy of the caller's `package`, in a folder only root can write, once it is known to be a flat,
+    /// notarised package signed with a Developer ID Installer certificate of `teamID`. Call `checkPackageSource` first.
+    func ownPackage(_ package: String, in work: String, teamID: String, caller: uid_t) throws -> String {
+        let copy = work + "/update.pkg"
+        try SafeFileCopy.copyRegularFile(package, to: copy, maxBytes: HelperPolicy.maxPackageBytes, expectOwner: caller)
+        try packages.verifyPackage(at: copy, teamID: teamID)
+        return copy
+    }
+
+    /// Reads what the package at `copy` says it holds and judges it as an update of the installed app
+    /// (`HelperPolicy.checkUpdate`). `work` is a private folder. Tests give their own key and date; the helper never does.
+    public func checkVersions(of copy: String, updating installed: BundleFacts, teamID: String, at target: String, in work: String,
+                              list: SignedInstallCatalogue?, now: Date = Date(),
+                              publicKeyBase64: String = CuratedCatalogue.publicKeyBase64) throws {
+        let contents = try packageContents(copy, in: work)
+        try HelperPolicy.checkUpdate(of: installed, teamID: teamID, at: target,
+                                     distribution: try contents.distribution(installed.bundleID), components: contents.components(installed.bundleID),
+                                     packageRefs: { (try? contents.distribution($0).packageRefs) ?? [] }, list: list, now: now,
+                                     publicKeyBase64: publicKeyBase64)
+    }
+
+    /// What a package says it holds, read once from the helper's own copy.
+    struct PackageContents {
+        /// nil for a component package, which has no Distribution.
+        let distributionData: Data?
+        let expanded: String
+
+        func distribution(_ id: String) throws -> PackageDistribution.Versions {
+            guard let distributionData else { return PackageDistribution.Versions() }
+            do { return try PackageDistribution.versions(in: distributionData, bundleID: id) }
+            catch let refusal as InstallRefusal where FileSafety.exists(expanded) { _ = refusal; return PackageDistribution.Versions() }
+        }
+        func components(_ id: String) -> [String] { PackageDistribution.componentVersions(expandedAt: expanded, bundleID: id) }
+    }
+
+    func packageContents(_ copy: String, in work: String) throws -> PackageContents {
+        let scratch = work + "/distribution"
+        guard mkdir(scratch, 0o700) == 0 else { throw InstallRefusal.io("cannot create \(scratch)") }
+        var data: Data?
+        do { data = try distributions.distribution(ofPackageAt: copy, scratch: scratch) }
+        catch let refusal as InstallRefusal where FileSafety.exists(scratch + "/expanded") {
+            // A component package has no Distribution; its PackageInfo is read instead.
+            _ = refusal
+        }
+        return PackageContents(distributionData: data, expanded: scratch + "/expanded")
+    }
+
+    /// Which versions of `bundleID` the package at `copy` installs, from its Distribution or the PackageInfo of one of its
+    /// components. Never empty: a package that does not say is refused.
+    func packageVersions(_ copy: String, bundleID: String, in work: String) throws -> [String] {
+        let contents = try packageContents(copy, in: work)
+        let found = HelperPolicy.versionsToCheck(distribution: try contents.distribution(bundleID), components: contents.components(bundleID))
+        guard !found.isEmpty else {
+            throw InstallRefusal.packageVersionMismatch("the package does not say which version of \(bundleID) it installs")
+        }
+        return found
+    }
+
+    /// Apple's own command-line installer, fixed arguments, to the boot volume only.
+    func runInstaller(_ copy: String) throws {
+        let result = run("/usr/sbin/installer", ["-pkg", copy, "-target", "/"], 40 * 60)
+        guard result.succeeded else { throw InstallRefusal.installerFailed("installer: \(result.summary)") }
     }
 }

@@ -31,6 +31,8 @@ public struct AppStoreSwap: Sendable, Equatable {
     public enum Caution: Sendable, Equatable {
         /// Telegram keeps secret chats on one device only, so signing in again does not bring them back.
         case secretChats
+        /// Microsoft: a subscription bought through Apple may be tied to the App Store copy, not to a Microsoft account.
+        case microsoftSubscription
     }
     public let name: String
     public let bundleID: String
@@ -40,10 +42,13 @@ public struct AppStoreSwap: Sendable, Equatable {
     public let source: SelfServiceEntry.Source
     public let data: DataOutcome
     public let caution: Caution?
+    /// Both places number their builds alike, so a build tells which copy is newer when the versions look the same.
+    public let sameBuildNumbers: Bool
 
     public init(name: String, bundleID: String, teamID: String, appStoreID: Int, source: SelfServiceEntry.Source, data: DataOutcome,
-                caution: Caution? = nil) {
+                caution: Caution? = nil, sameBuildNumbers: Bool = false) {
         self.name = name; self.bundleID = bundleID; self.teamID = teamID; self.appStoreID = appStoreID; self.source = source; self.data = data; self.caution = caution
+        self.sameBuildNumbers = sameBuildNumbers
     }
 
     var catalogueEntry: SelfServiceEntry { SelfServiceEntry(name: name, teamID: teamID, bundleID: bundleID, source: source) }
@@ -138,10 +143,23 @@ public struct SystemAppStoreSwapProbe: AppStoreSwapProbing {
 
 public enum AppStoreSwapRules {
     /// Versions are compared as people see them: the two channels often number the same release's builds differently.
-    static func requireNotOlder(new: String?, old: String?) throws {
+    public static func requireNotOlder(new: String?, old: String?) throws {
         guard HelperPolicy.compare(new, old) != .orderedAscending else {
             throw InstallRefusal.appStoreSwap(.older, "\(new ?? "?") is older than \(old ?? "?")")
         }
+    }
+
+    /// The same, for two copies that are both here, so their builds count too where the list says they can be compared.
+    static func requireNotOlder(new: BundleFacts, old: BundleFacts, swap: AppStoreSwap) throws {
+        try requireNotOlder(new: new.shortVersion, old: old.shortVersion)
+        if swap.sameBuildNumbers { try requireNotOlder(new: new.build, old: old.build) }
+    }
+
+    /// The installed version in the form the offer uses, so an older download is refused before it is fetched.
+    public static func installedVersion(_ installed: BundleFacts, comparableTo offer: UpdateOffer, swap: AppStoreSwap) -> String? {
+        guard swap.sameBuildNumbers else { return installed.shortVersion }
+        return SourceVersioning.bundleVersion(short: installed.shortVersion, build: installed.build, against: offer.displayVersion,
+                                              source: offer.source)
     }
 
     public static func requireDataCarriesOver(old: String, new: String, probe: any AppStoreSwapProbing) throws {
@@ -177,10 +195,12 @@ extension UpdateInstaller {
     }
 
     /// Replaces the App Store copy at `appPath` with the developer's own version. Only for a person's own choice of this
-    /// one app. Always through the admin helper, because App Store apps belong to the system.
+    /// one app. Always through the admin helper, because App Store apps belong to the system. `progress` hears about the
+    /// download, then checking it, then the replacement.
     public func moveFromAppStore(_ swap: AppStoreSwap, appAt appPath: String, quitIfRunning: Bool, fetcher: any HTTPFetching,
                                  environment: HostEnvironment = .current,
-                                 probe: any AppStoreSwapProbing = SystemAppStoreSwapProbe()) async throws -> InstallReport {
+                                 probe: any AppStoreSwapProbing = SystemAppStoreSwapProbe(),
+                                 progress: UpdateProgressHandler? = nil) async throws -> InstallReport {
         guard adminPath?.helperActive == true, let helper = adminPath?.helper, let consent = adminConsent(nil, packages: false) else {
             throw InstallRefusal.adminReplaceUnavailable("the admin helper is not turned on")
         }
@@ -192,8 +212,9 @@ extension UpdateInstaller {
             throw InstallRefusal.download("could not find the latest version of \(swap.name): \(reason.message)")
         }
         // Before anything is downloaded.
-        try AppStoreSwapRules.requireNotOlder(new: offer.displayVersion, old: target.facts.shortVersion)
-        guard offer.format == .zip || offer.format == .dmg else { throw InstallRefusal.unsupportedFormat(offer.format.rawValue) }
+        try AppStoreSwapRules.requireNotOlder(new: offer.displayVersion,
+                                              old: AppStoreSwapRules.installedVersion(target.facts, comparableTo: offer, swap: swap))
+        guard [.zip, .dmg, .pkg].contains(offer.format), offer.packageInDiskImage == nil else { throw InstallRefusal.unsupportedFormat(offer.format.rawValue) }
 
         let lock = try begin(target)
         defer { withExtendedLifetime(lock) {} }
@@ -204,14 +225,24 @@ extension UpdateInstaller {
             try engine.write(&journal)
             try FileSafety.makeFreshPrivateDirectory(journal.downloadDir!)
             try makePrivilegedStaging(journal, target: target)
-            let artifact = try await download(offer, into: journal.downloadDir!)
+            let artifact = try await download(offer, into: journal.downloadDir!, progress: progress)
+            progress?(.verifying)
             // No offer here: that would insist on a newer version, and the same version is fine for a move.
-            let staged = try stageAndVerify(artifact: artifact.path, format: offer.format, target: target, offer: nil,
-                                            stagingDir: journal.stagingDir, mountPoint: journal.mountPoint)
+            let staged = offer.format == .pkg
+                ? try stageFromPackage(artifact.path, target: target, stagingDir: journal.stagingDir, packages: consent.path.packages)
+                : try stageAndVerify(artifact: artifact.path, format: offer.format, target: target, offer: nil,
+                                     stagingDir: journal.stagingDir, mountPoint: journal.mountPoint)
             guard SourceVersioning.matchesOffer(offer, short: staged.shortVersion, build: staged.build) else {
                 throw InstallRefusal.versionMismatch("the source offers \(offer.displayVersion), the download contains \(InstallTarget.versionText(staged.shortVersion, staged.build))")
             }
-            try AppStoreSwapRules.requireNotOlder(new: staged.shortVersion, old: target.facts.shortVersion)
+            try AppStoreSwapRules.requireNotOlder(new: staged, old: target.facts, swap: swap)
+            if let minimum = staged.minimumSystemVersion, VersionComparator.compare(environment.osVersion, minimum) == .orderedAscending {
+                throw InstallRefusal.needsNewerMacOS(minimum)
+            }
+            // Not offered where Patched is managed; this holds whoever asks.
+            if let policy = appPolicies().hold(bundleID: swap.bundleID, version: staged.shortVersion ?? staged.build ?? "") {
+                throw InstallRefusal.heldByOrganisation(policy.refusalDetail)
+            }
             guard !FileSafety.exists(journal.stagedBundlePath + "/Contents/_MASReceipt") else {
                 throw InstallRefusal.appStoreManaged("the download is itself an App Store copy")
             }
@@ -222,10 +253,28 @@ extension UpdateInstaller {
             journal.newShortVersion = staged.shortVersion
             journal.newBuild = staged.build
             try FileSafety.removeTree(journal.downloadDir!, within: locations.downloads)
+            progress?(.installing)
             return try await privilegedCommit(&journal, target: target, staged: staged, status: .movedFromAppStore,
                                               quit: quitIfRunning, consent: consent,
                                               replacer: HelperAppStoreReplacer(helper: helper))
         }
+    }
+
+    /// Stages the app inside a developer's installer package, without running the package: none of its scripts, and none of
+    /// the other things it would install. The package must be the developer's own and notarised before it is opened, and
+    /// then the app must pass every check that an app from a zip or a disk image does.
+    private func stageFromPackage(_ package: String, target: InstallTarget, stagingDir: String,
+                                  packages: any PackageVerifying) throws -> BundleFacts {
+        try packages.verifyPackage(at: package, teamID: target.teamID)
+        let staged = stagingDir + "/" + target.name, expanded = stagingDir + "/expanded"
+        let downloadBytes = Int64(FileSafety.lstatInfo(package)?.st_size ?? 0)
+        try unpackBudget.preflight(volume: stagingDir, downloadBytes: downloadBytes)
+        try Unpacker.expandPackage(package, into: expanded, budget: unpackBudget, downloadBytes: downloadBytes)
+        let chosen = try BundleSelector.select(inExpandedPackage: expanded, bundleID: target.facts.bundleID)
+        guard rename(chosen, staged) == 0 else { throw InstallRefusal.io("cannot move the unpacked app into place") }
+        try FileSafety.removeTree(expanded, within: stagingDir)
+        Unpacker.removeFinderData(in: staged)
+        return try verifyStaged(staged, target: target, offer: nil)
     }
 
     /// The installed copy must be the app the list names, really from the App Store.
@@ -332,13 +381,15 @@ extension HelperService {
             guard new.bundleID == swap.bundleID else { throw InstallRefusal.signatureInvalid("the new app is \(new.bundleID), not \(swap.bundleID)") }
             try verifier.verifySignature(ofBundleAt: copy, teamID: swap.teamID)
             try verifier.assessGatekeeper(ofBundleAt: copy)
-            try AppStoreSwapRules.requireNotOlder(new: new.shortVersion, old: old.shortVersion)
+            try AppStoreSwapRules.requireNotOlder(new: new, old: old, swap: swap)
             guard let installed = FileSafety.directoryIdentity(copy) else { throw InstallRefusal.io("cannot read \(copy)") }
 
             try swapIntoPlace(target, from: work, replacing: identity) {
                 try verifier.verifySignature(ofBundleAt: target, teamID: swap.teamID)
             }
-            // The App Store copy is at `copy` now, where only root can change it.
+            // The App Store copy is at `copy` now, where only root can change it. An earlier rollback record is about a
+            // version that is gone.
+            ledger.remove(target)
             appStoreMoves.forget(target)
             if let digest = try? BundleDigest.sha256Hex(ofTreeAt: copy) {
                 appStoreMoves.remember(target, .init(digest: digest, installed: installed, bundleID: swap.bundleID, teamID: swap.teamID, at: Date()))

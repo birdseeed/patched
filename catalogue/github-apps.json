@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "serial": 3,
+  "serial": 4,
   "expires": "2027-06-30T00:00:00Z",
   "apps": [
     {
@@ -97,6 +97,11 @@
       "bundleID": "com.berkergungor.ScrollSnap",
       "note": "ScrollSnap: notarised, Team ID 894AUNHU54",
       "repository": "Brkgng/ScrollSnap"
+    },
+    {
+      "bundleID": "com.andybridson.simple-dialler",
+      "note": "Simple Dialler: notarised, Team ID Y9352JY7U8",
+      "repository": "birdseeed/simple-dialler"
     }
   ]
 }

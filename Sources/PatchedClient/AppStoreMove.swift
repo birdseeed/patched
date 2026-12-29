@@ -1,24 +1,30 @@
 import SwiftUI
+import PatchedShell
 import UpdateSources
 import UpdateInstaller
 
-// "Move to Developer's Version…" and "Go Back to the App Store…" in an app's … menu. The rules and the list are in
-// AppStoreSwap.swift. Everything here starts with a click on one app: nothing suggests it, and Update All, automatic
-// updates and notifications never do it.
+// "Move to Developer's Version…" and "Go Back to the App Store…" in an app's … menu, the Move… button on its row in
+// Applications, and the note there that says which apps can move. The rules and the list are in AppStoreSwap.swift.
+// Every move starts with a click on one app and a question: the note only filters the list, and Update All, automatic
+// updates and notifications never move anything.
 
 /// Which apps were moved on this Mac, by bundle ID, so that only those offer the way back.
 public protocol AppStoreMoveStoring: AnyObject {
     var moved: Set<String> { get set }
+    /// The note above the Applications list has been used or dismissed, and does not come back.
+    var noteSeen: Bool { get set }
 }
 
 public final class MemoryAppStoreMoveStore: AppStoreMoveStoring {
     public var moved: Set<String> = []
+    public var noteSeen = false
     public init() {}
 }
 
 /// In the user's defaults; in memory under the test tripwire.
 public final class DefaultsAppStoreMoveStore: AppStoreMoveStoring {
     private static let key = "im.patched.movedFromAppStore"
+    private static let noteKey = "im.patched.appStoreMoveNoteSeen"
     private let memory = MemoryAppStoreMoveStore()
     public init() {}
     public var moved: Set<String> {
@@ -28,9 +34,16 @@ public final class DefaultsAppStoreMoveStore: AppStoreMoveStoring {
             UserDefaults.standard.set(newValue.sorted(), forKey: Self.key)
         }
     }
+    public var noteSeen: Bool {
+        get { RealStateTripwire.isActive ? memory.noteSeen : UserDefaults.standard.bool(forKey: Self.noteKey) }
+        set {
+            if RealStateTripwire.isActive { memory.noteSeen = newValue; return }
+            UserDefaults.standard.set(newValue, forKey: Self.noteKey)
+        }
+    }
 }
 
-/// The one alert behind both actions: the question, and then how it went.
+/// What the sheet behind both actions says: the question, and then how it went.
 public struct AppStoreMovePrompt: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case move(AppStoreSwap)
@@ -38,10 +51,33 @@ public struct AppStoreMovePrompt: Equatable, Sendable {
         /// Something to read, with only an OK button.
         case notice
     }
+    /// How a notice went, for its symbol.
+    public enum Tone: Equatable, Sendable { case plain, success, problem }
+    /// One thing to know before saying yes, with its SF Symbol.
+    public struct Point: Equatable, Sendable {
+        let symbol: String
+        let text: String
+        var isWarning = false
+    }
     public let kind: Kind
     public let path: String
     public let title: String
-    public let message: String
+    /// The first paragraph, then the points, then the small print.
+    let lead: String
+    var points: [Point] = []
+    var footnotes: [String] = []
+    var tone: Tone = .plain
+    /// Which way the header's arrow points; nil for a notice that isn't about a finished move.
+    enum Route: Equatable, Sendable { case toDeveloper, toAppStore }
+    var route: Route? {
+        switch kind {
+        case .move: return .toDeveloper
+        case .goBack: return .toAppStore
+        case .notice: return tone == .success ? .toDeveloper : nil
+        }
+    }
+    /// Everything it says, in order.
+    public var message: String { ([lead] + points.map(\.text) + footnotes).joined(separator: "\n\n") }
     /// The question said that the app is open and will be quit.
     let quits: Bool
     /// The controller state this was raised in; any later check, action or row change voids a question.
@@ -49,37 +85,41 @@ public struct AppStoreMovePrompt: Equatable, Sendable {
     let installedVersion: String?
 
     static func move(_ swap: AppStoreSwap, row: AppUpdateRow, isOpen: Bool, epoch: Int) -> Self {
-        let data: String
+        var points: [Point] = []
         switch swap.data {
         case .stays:
-            data = String(localized: "Your settings and files stay as they are.")
+            points.append(Point(symbol: "checkmark.circle", text: String(localized: "Your settings and files stay as they are.")))
         case .signInAgain:
-            data = String(localized: "The developer's version keeps its own settings, so you will need to sign in again and choose your settings again. The App Store copy's data stays on this Mac, but the new copy can't see it.")
+            points.append(Point(symbol: "person.crop.circle", text: String(localized: "The developer's version keeps its own settings, so you will need to sign in again and choose your settings again. The App Store copy's data stays on this Mac, but the new copy can't see it."), isWarning: true))
         case .settingsStartAgain:
-            data = String(localized: "The developer's version keeps its own settings, so you will need to choose them again.")
+            points.append(Point(symbol: "gearshape", text: String(localized: "The developer's version keeps its own settings, so you will need to choose them again."), isWarning: true))
         }
-        let caution: String? = swap.caution == .secretChats
-            ? String(localized: "Secret chats are kept only on this Mac, so they may not appear in the developer's version.") : nil
-        var parts = [String(localized: "Patched replaces the App Store copy with the version \(row.name)'s developer offers on its website, and keeps it up to date from then on."),
-                     data, caution,
-                     String(localized: "A subscription you bought in the App Store stays on your Apple Account."),
-                     String(localized: "To go back later, choose Go Back to the App Store… in this menu.")].compactMap { $0 }
-        if isOpen { parts.append(String(localized: "\(row.name) is open. Patched will quit it and reopen it.")) }
+        switch swap.caution {
+        case .secretChats:
+            points.append(Point(symbol: "lock", text: String(localized: "Secret chats are kept only on this Mac, so they may not appear in the developer's version."), isWarning: true))
+        case .microsoftSubscription:
+            points.append(Point(symbol: "creditcard", text: String(localized: "If you pay for Microsoft 365 through Apple, check first that the subscription shows in your Microsoft account. The developer's version may not recognise it otherwise."), isWarning: true))
+        case nil: break
+        }
+        if isOpen { points.append(Point(symbol: "arrow.clockwise", text: String(localized: "\(row.name) is open. Patched will quit it and reopen it."))) }
         return Self(kind: .move(swap), path: row.path, title: String(localized: "Move \(row.name) to its developer's version?"),
-                    message: parts.joined(separator: "\n\n"), quits: isOpen, epoch: epoch, installedVersion: row.installedVersion)
+                    lead: String(localized: "Patched replaces the App Store copy with the version \(row.name)'s developer offers on its website, and keeps it up to date from then on."),
+                    points: points,
+                    footnotes: [String(localized: "A subscription you bought in the App Store stays on your Apple Account."),
+                                String(localized: "To go back later, choose Go Back to the App Store… in the app's … menu.")],
+                    quits: isOpen, epoch: epoch, installedVersion: row.installedVersion)
     }
 
     static func goBack(_ swap: AppStoreSwap, row: AppUpdateRow, epoch: Int) -> Self {
-        var parts = [String(localized: "Patched shows \(row.name) in Finder and opens its page in the App Store. Quit \(row.name), move it to the Bin, then click the download button in the App Store.")]
-        if swap.data != .stays {
-            parts.append(String(localized: "The App Store copy uses the settings it had before you moved."))
-        }
+        let lead = String(localized: "Patched shows \(row.name) in Finder and opens its page in the App Store. Quit \(row.name), move it to the Bin, then click the download button in the App Store.")
+        let points = swap.data == .stays ? []
+            : [Point(symbol: "gearshape", text: String(localized: "The App Store copy uses the settings it had before you moved."))]
         return Self(kind: .goBack(swap), path: row.path, title: String(localized: "Go back to the App Store version of \(row.name)?"),
-                    message: parts.joined(separator: "\n\n"), quits: false, epoch: epoch, installedVersion: row.installedVersion)
+                    lead: lead, points: points, quits: false, epoch: epoch, installedVersion: row.installedVersion)
     }
 
-    static func notice(path: String, title: String, message: String) -> Self {
-        Self(kind: .notice, path: path, title: title, message: message, quits: false, epoch: 0, installedVersion: nil)
+    static func notice(path: String, title: String, message: String, tone: Tone = .plain) -> Self {
+        Self(kind: .notice, path: path, title: title, lead: message, tone: tone, quits: false, epoch: 0, installedVersion: nil)
     }
 }
 
@@ -102,7 +142,7 @@ public struct AppStoreMovePrompt: Equatable, Sendable {
     static let organisationKeys = [PrivilegedHelperPreference.managedKey, AutomaticUpdateSettings.enabledKey, AutomaticUpdateSettings.timeKey,
                                    AutomaticUpdateSettings.selfUpdatesKey, AppUpdateWaitSettings.managedKey,
                                    AutomaticUpdateSettings.openAppDeferralsKey, AutomaticUpdateSettings.openAppCountdownKey,
-                                   SelfServiceCatalogue.preferenceKey,
+                                   SelfServiceCatalogue.preferenceKey, AppPolicies.preferenceKey, StatusReporter.managedKey,
                                    HomebrewPreference.records.key, HomebrewPreference.packages.key]
     @_spi(Testing) public static func isManaged(_ reader: any ManagedPreferenceReading) -> Bool { organisationKeys.contains { reader.isForced($0) } }
 
@@ -132,6 +172,27 @@ extension AppUpdatesController {
         !isWorking && phase == .idle && !installBlocked && row.activity == .idle && appStoreMove(row) != nil
     }
 
+    /// The apps that can move, for the note above the Applications list and the view it opens. Never a hidden app.
+    public var movableAppStoreRows: [AppUpdateRow] { applicationsRows.filter { !$0.isIgnored && appStoreMove($0) != nil } }
+
+    /// Once: until its button or Dismiss is used. Not while a check is still finding apps.
+    public var showsAppStoreMoveNote: Bool {
+        guard let moves = appStoreMoves, !moves.store.noteSeen, hasChecked, phase == .idle else { return false }
+        return !movableAppStoreRows.isEmpty
+    }
+
+    public func finishAppStoreMoveNote() {
+        guard let moves = appStoreMoves, !moves.store.noteSeen else { return }
+        objectWillChange.send()
+        moves.store.noteSeen = true
+    }
+
+    /// What the sheet shows now, or nil for no sheet. A question turns into the progress and then the result in one sheet.
+    @_spi(Testing) public var appStoreMoveStage: AppStoreMoveStage? {
+        if let path = appStoreMoveShown { return .moving(path) }
+        return appStorePrompt.map(AppStoreMoveStage.prompt)
+    }
+
     static func moveFailure(name: String, _ error: any Error) -> String {
         guard let refusal = error as? InstallRefusal else {
             return String(localized: "\(name) couldn't be moved. The App Store copy is still in place.")
@@ -144,25 +205,40 @@ extension AppUpdatesController {
     }
 }
 
-extension View {
-    /// The questions and results of moving an app, on whichever screen its … menu was used.
-    func appStoreMoveAlert(_ controller: AppUpdatesController) -> some View {
-        alert(Text(verbatim: controller.appStorePrompt?.title ?? ""),
-              isPresented: Binding(get: { controller.appStorePrompt != nil }, set: { if !$0 { controller.dismissAppStorePrompt() } }),
-              presenting: controller.appStorePrompt) { prompt in
-            switch prompt.kind {
-            case .move:
-                Button("Cancel", role: .cancel) { controller.dismissAppStorePrompt() }
-                Button(prompt.quits ? "Quit and Move" : "Move") { controller.confirmAppStorePrompt(prompt) }
-            case .goBack:
-                Button("Cancel", role: .cancel) { controller.dismissAppStorePrompt() }
-                Button("Continue") { controller.confirmAppStorePrompt(prompt) }
-            case .notice:
-                Button("OK", role: .cancel) { controller.dismissAppStorePrompt() }
-            }
-        } message: { prompt in
-            Text(verbatim: prompt.message)
+/// The note above the Applications list. It moves nothing: Show Them narrows the list to the apps that can move, each with
+/// its own Move… button and question.
+@_spi(Testing) public enum AppStoreMoveNoteText {
+    public static func text(count: Int, showing: Bool) -> String {
+        if showing {
+            return count == 1 ? String(localized: "Showing the 1 App Store app that Patched could keep up to date.")
+                : String(localized: "Showing the \(count) App Store apps that Patched could keep up to date.")
         }
+        return count == 1 ? String(localized: "Patched can keep 1 of your App Store apps up to date, if you move it to its developer's version.")
+            : String(localized: "Patched can keep \(count) of your App Store apps up to date, if you move them to their developers' versions.")
+    }
+}
+
+struct AppStoreMoveNote: View {
+    let count: Int
+    /// The list is already narrowed, so this says so and offers the way out.
+    let showing: Bool
+    let show: () -> Void
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "arrow.left.arrow.right").foregroundStyle(BrandAccent.color).accessibilityHidden(true)
+            Text(verbatim: AppStoreMoveNoteText.text(count: count, showing: showing)).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if showing {
+                Button("Show All Apps", action: dismiss).borderedButton(prominent: false)
+            } else {
+                Button("Dismiss", action: dismiss).borderedButton(prominent: false)
+                Button("Show Them", action: show).borderedButton(prominent: true)
+            }
+        }
+        .bannerInsetsAlignedWithRowButtons()
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BrandAccent.color.opacity(0.08)))
     }
 }
 

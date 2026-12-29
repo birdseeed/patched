@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import Darwin
 import UpdateSources
 import UpdateInstaller
@@ -232,6 +233,23 @@ func registerSelfServiceChecks() {
         let w = try freshWorld()
         try await expectRefusal("version_mismatch") { _ = try await install(w, offer: offer(w.url, short: "3.0", build: "300")) }
         try expect(!FileManager.default.fileExists(atPath: w.destination), "installed"); try expectFreshClean(w)
+        func cask(_ w: FreshWorld, sha256: String?) -> UpdateOffer {
+            UpdateOffer(displayVersion: "7.0", buildVersion: "68", downloadURL: URL(string: w.url)!, sha256: sha256,
+                        format: .zip, source: .homebrewCask(token: "example"))
+        }
+        let listed = SelfServiceEntry(name: "Example", teamID: teamA, bundleID: bundleID, source: .homebrewCask(token: "example"), needsAdmin: false)
+        // Homebrew's version may be labelled differently, but only when its SHA-256 names the file.
+        let unpinned = try freshWorld()
+        try await expectRefusal("version_mismatch") { _ = try await install(unpinned, listed, offer: cask(unpinned, sha256: nil)) }
+        let wrong = try freshWorld()
+        try await expectRefusal("hash_mismatch") { _ = try await install(wrong, listed, offer: cask(wrong, sha256: String(repeating: "a", count: 64))) }
+        for w in [unpinned, wrong] {
+            try expect(!FileManager.default.fileExists(atPath: w.destination), "installed"); try expectFreshClean(w)
+        }
+        let pinned = try freshWorld()
+        let digest = SHA256.hash(data: try Data(contentsOf: URL(fileURLWithPath: pinned.box.fixtures + "/v2.zip")))
+        _ = try await install(pinned, listed, offer: cask(pinned, sha256: digest.map { String(format: "%02x", $0) }.joined()))
+        try expectEqual(try version(pinned.destination), "2.0")
     }
     check("self service install: never overwrites anything already at the destination") {
         let w = try freshWorld()
@@ -297,6 +315,78 @@ func registerSelfServiceChecks() {
             _ = try await installer(offline.box, downloader: offline.downloader).installFromCatalogue(entry(), into: offline.root, fetcher: NoFetch())
         }
         try expectEqual(offline.downloader.calls, 0); try expect(!FileManager.default.fileExists(atPath: offline.root), "created ~/Applications")
+    }
+    check("install catalogue: a GitHub app is found through its release, and an address that names no format is told by its bytes") {
+        for format in [ArtifactFormat.zip, .dmg] {
+            let w = try freshWorld(format: format)
+            let bare = "https://example.test/latest"
+            w.downloader.serve(bare, from: w.box.fixtures + "/v2." + format.rawValue)
+            let report = try await install(w, offer: offer(bare, format: .unknown))
+            try expectEqual(report.path, w.destination); try expectEqual(try version(w.destination), "2.0"); try expectFreshClean(w)
+        }
+        let text = try freshWorld()
+        let note = text.box.fixtures + "/note"
+        try Data("not an app".utf8).write(to: URL(fileURLWithPath: note))
+        text.downloader.serve("https://example.test/latest", from: note)
+        try await expectRefusal("unsupported_format") { _ = try await install(text, offer: offer("https://example.test/latest", format: .unknown)) }
+        try expect(!FileManager.default.fileExists(atPath: text.destination), "installed something"); try expectFreshClean(text)
+
+        let w = try freshWorld()
+        let address = "https://github.com/example/app/releases/download/v2.0/Example.zip"
+        w.downloader.serve(address, from: w.box.fixtures + "/v2.zip")
+        let size = try FileManager.default.attributesOfItem(atPath: w.box.fixtures + "/v2.zip")[.size] as! Int
+        let releases = FeedFetcher(body: """
+            {"tag_name":"v2.0","draft":false,"prerelease":false,"html_url":"https://github.com/example/app/releases/tag/v2.0",
+             "assets":[{"name":"Example.zip","state":"uploaded","size":\(size),"digest":null,"browser_download_url":"\(address)"}]}
+            """)
+        let github = SelfServiceEntry(name: "Example", teamID: teamA, bundleID: bundleID, source: .githubRelease(repository: GitHubRepository("example/app")!))
+        let report = try await installer(w.box, downloader: w.downloader).installFromCatalogue(github, into: w.root, fetcher: releases)
+        try expectEqual(report.path, w.destination); try expectEqual(releases.requested, ["https://api.github.com/repos/example/app/releases/latest"])
+    }
+    check("unpacking: Finder information and resource forks are removed before the signature check, and nothing else is") {
+        for format in [ArtifactFormat.zip, .dmg] {
+            let w = try freshWorld(format: format)
+            let source = w.box.fixtures + "/src", app = source + "/Example.app"
+            let plain = app + "/Contents/Info.plist", readOnly = app + "/Contents/Resources/fake-team"
+            let info = Data(repeating: 1, count: 32)
+            func set(_ path: String, _ name: String) { _ = info.withUnsafeBytes { setxattr(path, name, $0.baseAddress!, 32, 0, 0) } }
+            set(plain, "com.apple.FinderInfo"); set(plain, "com.example.kept"); set(readOnly, "com.apple.ResourceFork")
+            set(app, "com.apple.FinderInfo"); set(app + "/Contents/Resources", "com.apple.FinderInfo")
+            chmod(readOnly, 0o444)
+            let archive = w.box.fixtures + "/marked." + format.rawValue
+            if format == .dmg { try dmg(from: source, to: archive) } else { try zip(app, to: archive) }
+            w.downloader.serve(w.url, from: archive)
+            _ = try await install(w)
+            func has(_ file: String, _ name: String) -> Bool { getxattr(w.destination + "/Contents/" + file, name, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }
+            try expect(!has("Info.plist", "com.apple.FinderInfo") && !has("Resources/fake-team", "com.apple.ResourceFork"), "left in place (\(format))")
+            try expect(!has("", "com.apple.FinderInfo") && !has("..", "com.apple.FinderInfo") && !has("Resources", "com.apple.FinderInfo"), "left on a folder (\(format))")
+            try expect(has("Info.plist", "com.example.kept"), "removed another attribute (\(format))")
+            try expectEqual(FileSafety.mode(w.destination + "/Contents/Resources/fake-team"), 0o444, "permissions")
+        }
+    }
+    check("self service install: an app that needs a newer macOS is refused") {
+        let w = try freshWorld()
+        let app = w.box.fixtures + "/src/Example.app", plist = URL(fileURLWithPath: app + "/Contents/Info.plist")
+        for (minimum, allowed) in [("99.0", false), ("10.13", true)] {
+            var info = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil) as! [String: Any]
+            info["LSMinimumSystemVersion"] = minimum
+            try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: plist)
+            let archive = w.box.fixtures + "/needs-\(minimum).zip"
+            try zip(app, to: archive)
+            w.downloader.serve(w.url, from: archive)
+            if allowed { _ = try await install(w) } else { try await expectRefusal("needs_newer_macos") { _ = try await install(w) } }
+            try expectEqual(FileManager.default.fileExists(atPath: w.destination), allowed, minimum); try expectFreshClean(w)
+        }
+    }
+    check("install catalogue: an app from the signed list keeps its Team ID, bundle ID and source") {
+        let list = try InstallCatalogue.decode(Data("""
+            {"version":1,"serial":1,"expires":"2027-06-30T00:00:00Z","apps":[{"name":"Example","bundleID":"com.example.app","teamID":"\(teamA)",
+             "category":"Utilities","description":{"en":"An example.","zh-Hans":"示例。"},"source":{"homebrewCask":"example"}}]}
+            """.utf8))
+        let made = try SelfServiceEntry(list.apps[0], language: "zh-Hans", category: "实用工具").unwrapChecked()
+        try expectEqual(made, SelfServiceEntry(name: "Example", description: "示例。", category: "实用工具", teamID: teamA, bundleID: "com.example.app",
+                                               source: .homebrewCask(token: "example")))
+        try expectEqual(SelfServiceEntry(list.apps[0], language: "en")?.category, "Utilities")
     }
     check("self service install: an offer from another source is refused") {
         let w = try freshWorld()
@@ -502,27 +592,6 @@ func registerSelfServiceChecks() {
     check("self service catalogue: an unknown key name that is not plain text never reaches the reason") {
         let reason = try invalidReason(goodEntry(["Bad\u{202E}Key\nInjected": 1])).unwrapChecked()
         try expect(reason.contains("(a name that cannot be shown)") && !reason.contains("\u{202E}") && !reason.contains("Injected"), reason)
-    }
-    check("unpacking: Finder information and resource forks are removed before the signature check, and nothing else is") {
-        for format in [ArtifactFormat.zip, .dmg] {
-            let w = try freshWorld(format: format)
-            let source = w.box.fixtures + "/src", app = source + "/Example.app"
-            let plain = app + "/Contents/Info.plist", readOnly = app + "/Contents/Resources/fake-team"
-            let info = Data(repeating: 1, count: 32)
-            func set(_ path: String, _ name: String) { _ = info.withUnsafeBytes { setxattr(path, name, $0.baseAddress!, 32, 0, 0) } }
-            set(plain, "com.apple.FinderInfo"); set(plain, "com.example.kept"); set(readOnly, "com.apple.ResourceFork")
-            set(app, "com.apple.FinderInfo"); set(app + "/Contents/Resources", "com.apple.FinderInfo")
-            chmod(readOnly, 0o444)
-            let archive = w.box.fixtures + "/marked." + format.rawValue
-            if format == .dmg { try dmg(from: source, to: archive) } else { try zip(app, to: archive) }
-            w.downloader.serve(w.url, from: archive)
-            _ = try await install(w)
-            func has(_ file: String, _ name: String) -> Bool { getxattr(w.destination + "/Contents/" + file, name, nil, 0, 0, XATTR_NOFOLLOW) >= 0 }
-            try expect(!has("Info.plist", "com.apple.FinderInfo") && !has("Resources/fake-team", "com.apple.ResourceFork"), "left in place (\(format))")
-            try expect(!has("", "com.apple.FinderInfo") && !has("..", "com.apple.FinderInfo") && !has("Resources", "com.apple.FinderInfo"), "left on a folder (\(format))")
-            try expect(has("Info.plist", "com.example.kept"), "removed another attribute (\(format))")
-            try expectEqual(FileSafety.mode(w.destination + "/Contents/Resources/fake-team"), 0o444, "permissions")
-        }
     }
 }
 

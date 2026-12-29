@@ -84,7 +84,8 @@ public enum GitHubReleaseResolver {
             return .failure(.invalidSource("the release has \(chosen.count) files that could be the app"))
         }
         return .success(UpdateOffer(displayVersion: version, downloadURL: file.url, sha256: file.sha256, length: file.size,
-                                    format: file.format, source: .githubRelease(repository: repository, assetPrefix: assetPrefix)))
+                                    format: file.format, source: .githubRelease(repository: repository, assetPrefix: assetPrefix),
+                                    releaseNotes: .text(release["body"] as? String, format: .markdown, page: URL(string: page))))
     }
 
     /// How well a release file suits this Mac (lower is better), judged from its name; nil when it does not.

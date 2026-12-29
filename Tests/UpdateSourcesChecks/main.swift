@@ -165,6 +165,19 @@ check("sparkle XXE: external entity is not expanded or fetched") {
         try expect(!reason.message.contains("external entity"), "parser asked to resolve an external entity: \(reason.message)")
     }
 }
+check("sparkle size: 0, missing, negative and unreadable all mean the feed gives no size; a real one is kept") {
+    func size(_ attribute: String) throws -> Int? {
+        let xml = """
+        <?xml version="1.0"?><rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>
+        <enclosure url="https://updates.example.test/x.zip" sparkle:version="7" \(attribute) type="application/octet-stream"/></item></channel></rss>
+        """
+        return try sparkleOffer(SparkleResolver.parse(Data(xml.utf8), feed: feed, environment: arm)).length
+    }
+    for attribute in ["length=\"0\"", "", "length=\"-5\"", "length=\"\"", "length=\"5 MB\"", "length=\"99999999999999999999\""] {
+        try expectEqual(try size(attribute), nil, attribute)
+    }
+    try expectEqual(try size("length=\"5288775\""), 5_288_775)
+}
 check("sparkle malformed XML is refused") {
     let reason = try refusal(SparkleResolver.parse(try fixture("appcast-malformed.xml"), feed: feed, environment: arm))
     try expectEqual(reason.code, "malformed_feed")
@@ -503,6 +516,61 @@ check("checker: refusals are typed (http SUFeedURL, rejected feed, network, malf
     let bad = FakeFetcher([sparkleFeedURL: .success(Data("<oops".utf8))])
     try expectEqual(await (try await makeChecker(bad)).checkOne(app(sparkle: sparkleFeedURL)).result.refusalCode, "malformed_feed")
     try expect(world.requests.allSatisfy { $0.hasPrefix("https://") }, "non-https request")
+}
+check("checker: a broken feed falls back to a confirmed Homebrew cask, never for an app that pins a key") {
+    let list = #"[{"token":"example","name":["Example"],"artifacts":[{"app":["Example.app"]},{"uninstall":[{"quit":"com.example.app"}]}]},{"token":"loose","name":["Loose"],"artifacts":[{"app":["Loose.app"]}]}]"#
+    let cask = #"{"token":"example","version":"2.0","url":"https://example.test/Example-2.0.zip","sha256":"no_check"}"#
+    let electronFeed = "https://updates.example.test/app/latest-mac.yml", caskPage = "https://formulae.brew.sh/api/cask/example.json"
+    func check(_ app: InstalledApp, feed: Result<Data, FetchError>, cask answer: Result<Data, FetchError>? = nil,
+               catalogue: UserCatalogue = .empty) async -> (AppCheckOutcome, FakeFetcher) {
+        let caskAnswer = answer ?? .success(Data(cask.utf8))
+        let fetcher = FakeFetcher([sparkleFeedURL: feed, electronFeed: feed, caskPage: caskAnswer,
+                                   "https://formulae.brew.sh/api/cask/loose.json": caskAnswer])
+        let index = CaskIndexProvider(fetcher: FakeFetcher([CaskIndexProvider.url.absoluteString: .success(Data(list.utf8))]),
+                                      cacheDirectory: testTemporaryDirectory.appendingPathComponent("usfall-\(UUID().uuidString)"))
+        let checker = UpdateChecker(fetcher: fetcher, caskIndex: index, catalogue: catalogue, environment: arm, teamID: { _ in "TEAM123456" })
+        return (await checker.checkOne(app), fetcher)
+    }
+    // Missing, empty, not a feed, or redirected off https.
+    for broken in [Result<Data, FetchError>.failure(.http(404)), .failure(.http(410)), .success(Data()), .success(Data("<html></html>".utf8)),
+                   .failure(.insecureRedirect("http://example.test/"))] {
+        for candidate in [app(sparkle: sparkleFeedURL), app(electron: electronConfig)] {
+            let (outcome, _) = await check(candidate, feed: broken)
+            try expectEqual(outcome.source, .homebrewCask(token: "example"), "\(broken)")
+            guard case .updateAvailable(let offer) = outcome.result else { throw CheckFailure(description: "\(broken): \(outcome.result)") }
+            try expectEqual(offer.displayVersion, "2.0"); try expect(outcome.installable, "not installable")
+        }
+    }
+    // A feed address that isn't https is never requested.
+    let (http, fetcher) = await check(app(rejected: true), feed: .failure(.http(404)))
+    try expectEqual(http.source, .homebrewCask(token: "example")); try expectEqual(fetcher.requests, [caskPage])
+    try expectEqual(await check(app(short: "2.0", sparkle: sparkleFeedURL), feed: .failure(.http(404))).0.result, .upToDate)
+
+    // Left refused, with the feed's own reason and no request to Homebrew.
+    let key = Data(repeating: 7, count: 32).base64EncodedString()
+    let named = UserCatalogue(entries: ["com.example.app": .source(.sparkle(feed: URL(string: sparkleFeedURL)!))])
+    for (what, candidate, catalogue) in [("pinned key", app(sparkle: sparkleFeedURL, key: key), UserCatalogue.empty),
+                                         ("malformed key", app(sparkle: sparkleFeedURL, key: "nonsense"), .empty),
+                                         ("pinned key, http feed", app(rejected: true, key: key), .empty),
+                                         ("named in the catalogue", app(sparkle: sparkleFeedURL), named),
+                                         ("unconfirmed cask", app("Loose", id: "com.example.loose", sparkle: sparkleFeedURL), .empty)] {
+        let (outcome, fetcher) = await check(candidate, feed: .failure(.http(404)), catalogue: catalogue)
+        try expect(outcome.result.refusalCode != nil, "\(what): \(outcome.result)")
+        try expect(!fetcher.requests.contains { $0.contains("formulae.brew.sh") }, "\(what): asked Homebrew")
+    }
+    // The server is unreachable or in trouble: the feed may be fine.
+    for passing in [FetchError.offline("x"), .http(500), .http(403), .http(429), .transport("x")] {
+        try expectEqual(await check(app(sparkle: sparkleFeedURL), feed: .failure(passing)).0.result, .refused(passing.refusal))
+    }
+    // Homebrew can't help either: the feed's reason stands.
+    try expectEqual(await check(app(sparkle: sparkleFeedURL), feed: .failure(.http(404)), cask: .failure(.http(500))).0.result,
+                    .refused(FetchError.http(404).refusal))
+}
+check("Electron feed with its file list at the left margin") {
+    let text = "version: 2.4.0\nfiles:\n- url: App-x64.zip\n  sha512: eA==\n- sha512: YQ==\n  url: App-arm64.zip\n  size: 12\npath: App-x64.zip\nsha512: eA==\n"
+    let offer = try sparkleOffer(ElectronResolver.parse(Data(text.utf8), feed: feed, environment: arm))
+    try expectEqual(offer.downloadURL.lastPathComponent, "App-arm64.zip")
+    try expectEqual(offer.sha512, "YQ=="); try expectEqual(offer.length, 12); try expectEqual(offer.displayVersion, "2.4.0")
 }
 check("checker: cask index failure leaves apps as noSource, not an error") {
     let checker = try await makeChecker(try fakeWorld(), index: nil)
@@ -1655,6 +1723,9 @@ registerMacOSUpdateChecks()
 registerCuratedCatalogueChecks()
 registerSecurityFixChecks()
 registerGitHubReleaseChecks()
+registerInstallCatalogueChecks()
+registerReleaseNotesChecks()
+registerUpdateSourceInputChecks()
 
 // MARK: Major upgrades (MajorUpgradeChecks.swift)
 

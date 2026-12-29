@@ -107,6 +107,7 @@ public struct UpdateOffer: Sendable, Equatable {
     public let sha512: String?
     /// Sparkle EdDSA signature (base64).
     public let edSignature: String?
+    /// The size the source gives, always above 0. nil when it gives none, or one that can't be a size (see `init`).
     public let length: Int?
     public let minimumSystemVersion: String?
     /// Darwin kernel minimum, as published by electron-builder.
@@ -124,6 +125,8 @@ public struct UpdateOffer: Sendable, Equatable {
     /// The download is a disk image that holds the developer's installer package with this file name (a Homebrew cask
     /// whose only artifact is `pkg "Name.pkg"`, such as Google Drive), not an app. Always a bare file name ending .pkg.
     public let packageInDiskImage: String?
+    /// What the developer says changed, for people to read. Nothing is ever decided from it.
+    public internal(set) var releaseNotes: ReleaseNotes?
     /// The update installs through an installer package: a `.pkg` download, or a package inside a disk image.
     public var installsPackage: Bool { format == .pkg || packageInDiskImage != nil }
 
@@ -131,13 +134,17 @@ public struct UpdateOffer: Sendable, Equatable {
                 sha512: String? = nil, edSignature: String? = nil, length: Int? = nil,
                 minimumSystemVersion: String? = nil, minimumKernelVersion: String? = nil, format: ArtifactFormat, source: UpdateSource,
                 minimumAutoupdateVersion: String? = nil, informational: Bool = false, critical: Bool = false,
-                packageInDiskImage: String? = nil) {
+                packageInDiskImage: String? = nil, releaseNotes: ReleaseNotes? = nil) {
         self.displayVersion = displayVersion; self.buildVersion = buildVersion; self.downloadURL = downloadURL
-        self.sha256 = sha256; self.sha512 = sha512; self.edSignature = edSignature; self.length = length
+        self.sha256 = sha256; self.sha512 = sha512; self.edSignature = edSignature
+        // Some feeds publish length="0" (Maccy's) because their release tool never fills it in. That says nothing about
+        // the download, so it counts as no size: the general cap, the hashes and the signatures still apply.
+        self.length = length.flatMap { $0 > 0 ? $0 : nil }
         self.minimumSystemVersion = minimumSystemVersion; self.minimumKernelVersion = minimumKernelVersion; self.format = format; self.source = source
         self.minimumAutoupdateVersion = minimumAutoupdateVersion; self.informational = informational
         self.critical = critical
         self.packageInDiskImage = format == .dmg ? packageInDiskImage.flatMap(Self.packageFileName) : nil
+        self.releaseNotes = releaseNotes ?? ReleaseNotes.gitHubRelease(ofDownload: downloadURL)
     }
 
     /// A safe bare package file name: no folders, no leading dot, ends `.pkg`, at most 255 bytes.

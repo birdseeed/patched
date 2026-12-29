@@ -13,7 +13,7 @@ import UpdateSources
     public static let bannerButton = String(localized: "Turn On…")
     public static let bannerDismiss = String(localized: "Not Now")
     public static let settingsLabel = String(localized: "Update apps that need admin rights")
-    public static let settingsDetail = String(localized: "Patched's admin helper updates apps owned by the system, such as Google Drive, without a password. It only installs updates signed by the app's own developer, checked by Apple, and newer than what you have.")
+    public static let settingsDetail = String(localized: "Patched's admin helper updates apps owned by the system, such as Google Drive, without a password. It only installs updates signed by the app's own developer, checked by Apple, and newer than what you have. Rolling one of these apps back asks for an administrator's password.")
     static let dismissedKey = "AdminHelperBannerDismissed"
 
     @Published public private(set) var status: PrivilegedHelperStatus

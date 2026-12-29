@@ -7,9 +7,11 @@ public enum ShellDestination: String, CaseIterable, Hashable, Sendable {
 /// Main-actor display selection only. Callbacks convey no operational authority.
 @MainActor public final class ShellNavigation: ObservableObject {
     @Published public private(set) var destination: ShellDestination
-    /// Whether the Available (Self Service) destination is listed. Display only: the owner sets it from whether an
-    /// organisation catalogue is managed on this Mac; with none, the sidebar is exactly Updates, Applications and History.
+    /// Whether the Available destination is listed. Display only: the owner sets it from whether there is a list of apps to
+    /// install; with none, the sidebar is exactly Updates, Applications and History.
     @Published public private(set) var availableShown = false
+    /// Whether that list is Patched's own catalogue rather than an organisation's, which changes its name.
+    @Published public private(set) var availableIsCatalogue = false
     /// Whether Homebrew's command-line packages are listed. Display only: the owner sets it from the user's setting.
     @Published public private(set) var packagesShown = false
     private let onSelection: (ShellDestination) -> Void
@@ -23,7 +25,8 @@ public enum ShellDestination: String, CaseIterable, Hashable, Sendable {
         [.updates] + (availableShown ? [.available] : []) + [.applications] + (packagesShown ? [.packages] : []) + [.history]
     }
     /// Lists or hides Available. Hiding it while it is selected returns to Updates.
-    public func setAvailableShown(_ shown: Bool) {
+    public func setAvailableShown(_ shown: Bool, isCatalogue: Bool = false) {
+        if availableIsCatalogue != isCatalogue { availableIsCatalogue = isCatalogue }
         guard availableShown != shown else { return }
         availableShown = shown
         if !shown && destination == .available { select(.updates) }
@@ -42,7 +45,7 @@ public enum ShellDestination: String, CaseIterable, Hashable, Sendable {
     public func label(for destination: ShellDestination) -> String {
         switch destination {
         case .updates: return String(localized: "Updates")
-        case .available: return String(localized: "Available")
+        case .available: return availableIsCatalogue ? String(localized: "Catalogue") : String(localized: "Available")
         case .applications: return String(localized: "Applications")
         case .packages: return String(localized: "Homebrew")
         case .history: return String(localized: "History")

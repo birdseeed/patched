@@ -35,6 +35,51 @@
       "maximum": 30,
       "property_order": 20
     },
+    "AllowSkippingVersions": {
+      "title": "Let people skip a version of an app",
+      "description": "Off: the choice goes, and versions people skipped before are offered again.",
+      "type": "boolean",
+      "default": true,
+      "property_order": 21
+    },
+    "AppPolicies": {
+      "title": "Apps to hold or pin",
+      "description": "Patched never updates a held app, or updates a pinned app past its highest version. This stops security fixes too.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "title": "App",
+        "required": [
+          "BundleID",
+          "Action"
+        ],
+        "properties": {
+          "BundleID": {
+            "title": "Bundle ID",
+            "type": "string"
+          },
+          "Action": {
+            "title": "Action",
+            "type": "string",
+            "enum": [
+              "hold",
+              "pin"
+            ]
+          },
+          "MaxVersion": {
+            "title": "Highest version",
+            "description": "For pin only. 15 allows every 15.x; 15.2 allows every 15.2.x.",
+            "type": "string"
+          },
+          "Reason": {
+            "title": "Reason",
+            "description": "Shown to the people using the Mac.",
+            "type": "string"
+          }
+        }
+      },
+      "property_order": 22
+    },
     "OpenAppDeferrals": {
       "title": "Times an open app's update can be put off",
       "description": "0 to 10. After that, Patched counts down, quits the app and updates it. 0: open apps are skipped.",
@@ -73,6 +118,20 @@
       "type": "boolean",
       "default": false,
       "property_order": 45
+    },
+    "InstallCatalogueEnabled": {
+      "title": "Show Patched's app catalogue",
+      "description": "On: people can install well-known apps from Patched's own list. A Self Service list below replaces it.",
+      "type": "boolean",
+      "default": false,
+      "property_order": 47
+    },
+    "StatusReport": {
+      "title": "Write a status report",
+      "description": "On: after each check, Patched writes which apps need updates to a file on the Mac, for an extension attribute to read. Patched sends nothing itself.",
+      "type": "boolean",
+      "default": true,
+      "property_order": 48
     },
     "setupCompleted": {
       "title": "Skip first-run setup",

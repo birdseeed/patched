@@ -367,7 +367,7 @@ public struct EnforcedUpdatePrompt: Equatable, Sendable {
         guard started, prompt == nil else { return }
         settings.refresh()
         guard settings.enforcesOpenApps, presence.isPresent(idleLimit: Self.promptIdleLimit),
-              controller.phase == .idle, !controller.isWorking else { return }
+              controller.phase == .idle, !controller.isWorking, !controller.readAppPolicies().unreadable else { return }
         let allowed = settings.openAppDeferrals
         let records = settings.openAppRecords
         let candidates: [(app: EnforcedUpdatePrompt.App, used: Int)] = controller.rows
@@ -512,6 +512,8 @@ public struct EnforcedUpdatePrompt: Equatable, Sendable {
             // long for Patched to be free, or that the user walked away from, becomes a short countdown again.
             settings.refresh()
             guard settings.enforcesOpenApps else { dismiss(); return }
+            // As for an automatic run: nobody can tell which apps the organisation meant to hold.
+            guard !controller.readAppPolicies().unreadable else { dismiss(); return }
             let waited = zeroAt.map { now().timeIntervalSince($0) } ?? 0
             guard presence.isPresent(idleLimit: Self.countdownIdleLimit), waited <= Self.busyGrace else { backToShortCountdown(); return }
         }

@@ -48,6 +48,10 @@
 								<true/>
 								<key>AppUpdateWaitDays</key>
 								<integer>3</integer>
+								<key>AllowSkippingVersions</key>
+								<true/>
+								<key>AppPolicies</key>
+								<array/>
 								<key>OpenAppDeferrals</key>
 								<integer>3</integer>
 								<key>OpenAppCountdownMinutes</key>
@@ -58,6 +62,10 @@
 								<true/>
 								<key>HomebrewPackages</key>
 								<false/>
+								<key>InstallCatalogueEnabled</key>
+								<false/>
+								<key>StatusReport</key>
+								<true/>
 								<key>setupCompleted</key>
 								<true/>
 							</dict>

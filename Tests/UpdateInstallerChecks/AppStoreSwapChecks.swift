@@ -35,17 +35,20 @@ private struct FakeProbe: AppStoreSwapProbing {
 
 private struct FeedOf: HTTPFetching {
     let short: String, build: String
+    var file = "v2.zip"
     func fetch(_ url: URL, maxBytes: Int) async throws -> Data {
         Data("""
             <?xml version="1.0" encoding="utf-8"?><rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle"><channel><item>
             <sparkle:version>\(build)</sparkle:version><sparkle:shortVersionString>\(short)</sparkle:shortVersionString>
-            <enclosure url="https://example.test/v2.zip" type="application/zip"/></item></channel></rss>
+            <enclosure url="https://example.test/\(file)" type="application/octet-stream"/></item></channel></rss>
             """.utf8)
     }
 }
 
-private func swap(_ data: AppStoreSwap.DataOutcome = .stays, id: String = bundleID, team: String = teamA) -> AppStoreSwap {
-    AppStoreSwap(name: "Example", bundleID: id, teamID: team, appStoreID: 1, source: .sparkle(feed: URL(string: "https://example.test/feed.xml")!), data: data)
+private func swap(_ data: AppStoreSwap.DataOutcome = .stays, id: String = bundleID, team: String = teamA,
+                  sameBuildNumbers: Bool = false) -> AppStoreSwap {
+    AppStoreSwap(name: "Example", bundleID: id, teamID: team, appStoreID: 1, source: .sparkle(feed: URL(string: "https://example.test/feed.xml")!), data: data,
+                 sameBuildNumbers: sameBuildNumbers)
 }
 
 private func addReceipt(_ app: String) throws {
@@ -61,19 +64,48 @@ private func storeWorld(newShort: String = "2.0", newBuild: String = "200", newI
 
 private func move(_ w: World, _ helper: FakeHelper, _ entry: AppStoreSwap = swap(), short: String = "2.0", build: String = "200",
                   probe: FakeProbe = FakeProbe(), verifier: StoreVerifier = StoreVerifier(), running: FakeRunningApps = FakeRunningApps(),
-                  quit: Bool = false, crashAt: TransactionJournal.Phase? = nil) async throws -> InstallReport {
-    try await storeInstaller(w, helper, verifier: verifier, running: running, crashAt: crashAt)
-        .moveFromAppStore(entry, appAt: w.target, quitIfRunning: quit, fetcher: FeedOf(short: short, build: build),
-                          environment: HostEnvironment(arch: .arm64, osVersion: "15.0"), probe: probe)
+                  quit: Bool = false, crashAt: TransactionJournal.Phase? = nil, policies: AppPolicies = .none, file: String = "v2.zip",
+                  packages: any PackageVerifying = fixturePackageVerifier(), progress: UpdateProgressHandler? = nil) async throws -> InstallReport {
+    try await storeInstaller(w, helper, verifier: verifier, running: running, crashAt: crashAt, policies: policies, packages: packages)
+        .moveFromAppStore(entry, appAt: w.target, quitIfRunning: quit, fetcher: FeedOf(short: short, build: build, file: file),
+                          environment: HostEnvironment(arch: .arm64, osVersion: "15.0"), probe: probe, progress: progress)
 }
 
 private func storeInstaller(_ w: World, _ helper: FakeHelper, verifier: StoreVerifier = StoreVerifier(),
                             running: FakeRunningApps = FakeRunningApps(), crashAt: TransactionJournal.Phase? = nil,
-                            prompt: Bool = false) -> UpdateInstaller {
+                            policies: AppPolicies = .none, packages: any PackageVerifying = fixturePackageVerifier()) -> UpdateInstaller {
     UpdateInstaller(locations: w.box.locations, downloader: w.downloader, verifier: verifier, runningApps: running, uid: 4242,
                     teamIDReader: fakeTeamReader,
                     hooks: TransactionHooks(afterJournalWrite: { if $0 == crashAt { throw SimulatedCrash(phase: $0.rawValue) } }),
-                    quitTimeout: 1, adminPath: helperPath(helper, session: FakeSession(), prompt: prompt))
+                    quitTimeout: 1, adminPath: helperPath(helper, packages: packages), appPolicies: { policies })
+}
+
+/// The developer's version in an installer package beside a second app, with a script that would leave a mark if it ran.
+private func packageWorld(newShort: String = "2.0", newBuild: String = "200", newTeam: String = teamA, holds id: String = bundleID,
+                          minimum: String? = nil) throws -> (world: World, mark: String) {
+    let w = try storeWorld(newShort: newShort, newBuild: newBuild)
+    let root = w.box.fixtures + "/pkg", mark = w.box.fixtures + "/script-ran"
+    try makeApp(at: root + "/app/Example.app", id: id, short: newShort, build: newBuild, team: newTeam)
+    if let minimum {
+        let plist = URL(fileURLWithPath: root + "/app/Example.app/Contents/Info.plist")
+        var info = try (PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil) as? [String: Any]).unwrapChecked()
+        info["LSMinimumSystemVersion"] = minimum
+        try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: plist)
+    }
+    try makeApp(at: root + "/other/Updater.app", id: "com.example.updater", short: "9.0", build: "9")
+    let scripts = root + "/scripts"
+    try FileManager.default.createDirectory(atPath: scripts, withIntermediateDirectories: true)
+    try Data("#!/bin/sh\ntouch '\(mark)'\n".utf8).write(to: URL(fileURLWithPath: scripts + "/postinstall"))
+    chmod(scripts + "/postinstall", 0o755)
+    let parts: [(String, [String])] = [("app", ["--scripts", scripts]), ("other", [])]
+    for (name, extra) in parts {
+        try tool("/usr/bin/pkgbuild", ["--root", root + "/" + name, "--identifier", "com.example.pkg." + name, "--version", newShort,
+                                       "--install-location", "/Applications"] + extra + [root + "/" + name + ".pkg"])
+    }
+    let archive = w.box.fixtures + "/v2.pkg"
+    try tool("/usr/bin/productbuild", ["--package", root + "/app.pkg", "--package", root + "/other.pkg", archive])
+    w.downloader.serve("https://example.test/v2.pkg", from: archive)
+    return (w, mark)
 }
 
 private func isStoreCopy(_ path: String) -> Bool { FileManager.default.fileExists(atPath: path + "/Contents/_MASReceipt") }
@@ -96,21 +128,39 @@ func registerAppStoreSwapChecks() {
             if case .sparkle(let feed) = entry.source { try expect(feed.scheme == "https", entry.name) }
         }
     }
+    check("app store move: progress goes from the download to checking it, then to the replacement") {
+        final class Steps: @unchecked Sendable {
+            private let lock = NSLock()
+            private var names: [String] = []
+            func add(_ step: UpdateProgress) {
+                let name: String
+                switch step { case .downloading: name = "downloading"; case .verifying: name = "verifying"; case .installing: name = "installing" }
+                lock.withLock { if names.last != name { names.append(name) } }
+            }
+            var all: [String] { lock.withLock { names } }
+        }
+        let steps = Steps(), helper = FakeHelper()
+        _ = try await move(try storeWorld(), helper, progress: { steps.add($0) })
+        try expectEqual(steps.all, ["downloading", "verifying", "installing"])
+        // A download that is refused never gets as far as the replacement.
+        let refused = Steps()
+        do { _ = try await move(try storeWorld(newTeam: teamB), helper, progress: { refused.add($0) }); throw CheckFailure(description: "moved") }
+        catch is InstallRefusal {}
+        try expectEqual(refused.all, ["downloading", "verifying"])
+    }
     check("app store move: the store copy is replaced through the helper's own call, and kept as a backup that Roll back never uses") {
         let w = try storeWorld()
         let helper = FakeHelper()
         let report = try await move(w, helper)
         try expectEqual(report.status, .movedFromAppStore)
         try expectEqual(helper.storeMoves.count, 1)
-        try expect(helper.replacements.isEmpty, "used another helper call")
+        try expect(helper.replacements.isEmpty && helper.rollBacks.isEmpty, "used another helper call")
         try expect(!isStoreCopy(w.target), "still the App Store copy")
         try expectEqual(try version(w.target), "2.0")
         try expectClean(w.box)
         let backup = try storeInstaller(w, helper).newestBackup(bundleID: bundleID).unwrapChecked()
-        try expect(isStoreCopy(try backup.bundlePath.unwrapChecked()) && backup.isAppStoreCopy, "\(backup)")
-        // The helper never steps back, and macOS's own prompt, where it is switched on, is refused this backup.
-        try await expectRefusal("needs_admin") { _ = try await storeInstaller(w, helper).rollback(appAt: w.target) }
-        try await expectRefusal("app_store_managed") { _ = try await storeInstaller(w, helper, prompt: true).rollback(appAt: w.target) }
+        try expect(isStoreCopy(try backup.bundlePath.unwrapChecked()) && backup.replacedByHelper != true, "\(backup)")
+        try await expectRefusal("app_store_managed") { _ = try await storeInstaller(w, helper).rollback(appAt: w.target) }
     }
     check("app store move: the same version is fine, whatever its build number; an older one is refused before any download") {
         let same = try storeWorld(newShort: "1.0", newBuild: "7"), helper = FakeHelper()
@@ -120,6 +170,53 @@ func registerAppStoreSwapChecks() {
         try await expectRefusal("app_store_swap_older") { _ = try await move(older, other, short: "0.9", build: "900") }
         try expectEqual(older.downloader.calls, 0)
         try expectUntouched(older, other)
+    }
+    check("app store move: from an installer package only the app is taken, and nothing in the package runs") {
+        let (w, mark) = try packageWorld(), helper = FakeHelper()
+        let report = try await move(w, helper, file: "v2.pkg")
+        try expectEqual(report.status, .movedFromAppStore)
+        try expectEqual(helper.storeMoves.count, 1)
+        try expect(helper.packages.isEmpty, "ran the package")
+        try expect(!isStoreCopy(w.target) && !FileManager.default.fileExists(atPath: mark), "still the App Store copy, or a script ran")
+        try expectEqual(try version(w.target), "2.0")
+        try expectClean(w.box)
+    }
+    check("app store move: a package without the app, with another developer's app, or for a newer macOS changes nothing") {
+        for (made, code) in [(try packageWorld(holds: "com.example.else"), "bundle_not_found"),
+                             (try packageWorld(newTeam: teamB), "signature_invalid"),
+                             (try packageWorld(minimum: "99.0"), InstallRefusal.needsNewerMacOS("99.0").code)] {
+            let helper = FakeHelper()
+            try await expectRefusal(code) { _ = try await move(made.world, helper, file: "v2.pkg") }
+            try expectUntouched(made.world, helper)
+        }
+    }
+    check("app store move: a package that is not the developer's own is never opened") {
+        let (w, _) = try packageWorld(), helper = FakeHelper()
+        try await expectRefusal("package_signature_invalid") {
+            _ = try await move(w, helper, swap(team: teamA), verifier: StoreVerifier(), file: "v2.pkg", packages: fixturePackageVerifier(pkgutilStatus: 1))
+        }
+        try expectUntouched(w, helper)
+    }
+    check("app store move: where builds are numbered alike, an older build of the same version is refused") {
+        let entry = swap(sameBuildNumbers: true), helper = FakeHelper()
+        let older = try storeWorld(newShort: "1.0", newBuild: "99")
+        try await expectRefusal("app_store_swap_older") { _ = try await move(older, helper, entry, short: "1.0", build: "99") }
+        try expectUntouched(older, helper)
+        let same = try storeWorld(newShort: "1.0", newBuild: "100")
+        _ = try await move(same, helper, entry, short: "1.0", build: "100")
+        try expect(!isStoreCopy(same.target), "the same build not moved")
+    }
+    check("app store move: an older Office build is refused before it is downloaded") {
+        let word = try AppStoreSwaps.all.first { $0.bundleID == "com.microsoft.Word" }.unwrapChecked()
+        let installed = BundleFacts(bundleID: word.bundleID, shortVersion: "16.118.1", build: "16.118.26121929", sparklePublicEDKey: nil)
+        for (offered, older) in [("16.118.26121439", true), ("16.118.26121929", false), ("16.119.27010100", false)] {
+            let offer = UpdateOffer(displayVersion: offered, buildVersion: nil, downloadURL: URL(string: "https://example.test/w.pkg")!,
+                                    format: .pkg, source: word.source.updateSource)
+            var refused = false
+            do { try AppStoreSwapRules.requireNotOlder(new: offered, old: AppStoreSwapRules.installedVersion(installed, comparableTo: offer, swap: word)) }
+            catch is InstallRefusal { refused = true }
+            try expectEqual(refused, older, offered)
+        }
     }
     check("app store move: helper off, an ordinary copy, or an app the entry does not describe changes nothing") {
         let off = FakeHelper(); off.active = false
@@ -163,6 +260,14 @@ func registerAppStoreSwapChecks() {
         let fresh = try storeWorld()
         _ = try await move(fresh, helper, swap(.signInAgain), probe: bad[0])
         try expect(!isStoreCopy(fresh.target), "not moved")
+    }
+    check("app store move: an organisation's hold or pin on the app stops it") {
+        let w = try storeWorld(), helper = FakeHelper()
+        for policy in [AppPolicy(bundleID: bundleID), AppPolicy(bundleID: bundleID, maxVersion: [1])] {
+            do { _ = try await move(w, helper, policies: AppPolicies(policies: [policy])); throw CheckFailure(description: "moved") }
+            catch InstallRefusal.heldByOrganisation {}
+            try expectUntouched(w, helper)
+        }
     }
     check("app store move: an open app is only quit when the person said so") {
         let w = try storeWorld(), helper = FakeHelper(), running = FakeRunningApps()

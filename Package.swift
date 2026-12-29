@@ -17,6 +17,7 @@ let package = Package(
         .executable(name: "update-installer-checks", targets: ["UpdateInstallerChecks"]),
         .executable(name: "patched-app-updates-checks", targets: ["PatchedAppUpdatesChecks"]),
         .executable(name: "patched", targets: ["PatchedCLI"]),
+        .executable(name: "patched-coverage", targets: ["PatchedCoverage"]),
         .executable(name: "PatchedHelper", targets: ["PatchedHelper"])
     ],
     targets: [
@@ -35,6 +36,8 @@ let package = Package(
         .executableTarget(name: "PatchedAppUpdatesChecks", dependencies: ["PatchedClient", "PatchedShell", "UpdateSources", "UpdateInstaller"],
                           path: "Tests/PatchedAppUpdatesChecks"),
         .executableTarget(name: "PatchedCLI", dependencies: ["PatchedClient", "UpdateSources", "UpdateInstaller"]),
+        // Works out the published app coverage figure. A developer tool, not shipped in the app.
+        .executableTarget(name: "PatchedCoverage", dependencies: ["UpdateSources"], path: "Tools/PatchedCoverage"),
         // The privileged helper (launch daemon). Depends on the installer's checks only, never on the app or UI.
         .executableTarget(name: "PatchedHelper", dependencies: ["UpdateInstaller", "UpdateSources"])
     ]

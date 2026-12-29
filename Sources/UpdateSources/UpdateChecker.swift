@@ -85,7 +85,8 @@ extension Sequence where Element == AppCheckOutcome {
 
 /// Chooses a source for each installed app, resolves the latest release and compares it with what is installed.
 /// Source precedence: user catalogue, Mac App Store receipt, Sparkle `SUFeedURL`, Electron `app-update.yml`,
-/// Homebrew (the cask that installed the app, then a match by app filename, then by bundle ID).
+/// Homebrew (the cask that installed the app, then a match by app filename, then by bundle ID). When the app's own Sparkle
+/// or Electron feed is broken, Homebrew is asked instead: see `afterBrokenFeed`.
 public struct UpdateChecker: Sendable {
     private let fetcher: any HTTPFetching
     private let caskIndex: any CaskIndexProviding
@@ -243,7 +244,11 @@ public struct UpdateChecker: Sendable {
         if case .source(_, let low) = decision { lowConfidence = low } else { lowConfidence = false }
         switch decision {
         case .none(let reason): return make(nil, .noSource, noSource: reason)
-        case .refused(let reason): return make(nil, .refused(reason))
+        case .refused(let reason):
+            if let (source, offer) = await afterBrokenFeed(app, reason: reason, siblings: siblings, trace: trace) {
+                return make(source, offer.map(CheckResult.updateAvailable) ?? .upToDate)
+            }
+            return make(nil, .refused(reason))
         case .source(let source, _):
             let resolved: Result<UpdateOffer, RefusalReason>
             switch source {
@@ -257,7 +262,11 @@ public struct UpdateChecker: Sendable {
                 resolved = .failure(.invalidSource("App Store source id\(trackID) cannot be set by catalogue"))
             }
             switch resolved {
-            case .failure(let reason): return make(source, .refused(reason), low: lowConfidence)
+            case .failure(let reason):
+                if let (other, offer) = await afterBrokenFeed(app, reason: reason, siblings: siblings, trace: trace) {
+                    return make(other, offer.map(CheckResult.updateAvailable) ?? .upToDate)
+                }
+                return make(source, .refused(reason), low: lowConfidence)
             case .success(let offer):
                 switch Self.isNewer(offer, than: app) {
                 case .failure(let reason): return make(source, .refused(reason), low: lowConfidence)
@@ -274,6 +283,42 @@ public struct UpdateChecker: Sendable {
                 case .success(false): return make(source, .upToDate, low: lowConfidence)
                 }
             }
+        }
+    }
+
+    /// The feed itself is wrong: missing, unreadable, or not https. A server that can't be reached or is having trouble, and
+    /// a feed that works but has nothing for this Mac, are not.
+    static func meansBrokenFeed(_ reason: RefusalReason) -> Bool {
+        switch reason {
+        case .malformedFeed, .insecureFeed, .insecureRedirect: return true
+        default: return reason == FetchError.http(404).refusal || reason == FetchError.http(410).refusal
+        }
+    }
+
+    /// Homebrew's answer for an app whose own feed is broken: its cask, and the newer version if there is one. nil leaves
+    /// the feed's refusal as it is.
+    ///
+    /// Never for an app that pins a Sparkle key. Its feed proves who made an update with a signature Homebrew doesn't
+    /// carry, and a feed can be broken on purpose. For other apps the feed gives no such proof, so nothing is lost: either
+    /// way the installer accepts only a newer, notarised app signed by the installed app's Team ID. A source from a
+    /// catalogue was chosen by name, and a cask matched without confirmation is a guess; neither is replaced or used here.
+    private func afterBrokenFeed(_ app: InstalledApp, reason: RefusalReason, siblings: Set<String>,
+                                 trace: ExplainTrace?) async -> (source: UpdateSource, newer: UpdateOffer?)? {
+        guard !app.isAppStore, !catalogueOverrides(app), Self.meansBrokenFeed(reason) else { return nil }
+        guard !app.pinsSparkleKey else {
+            trace?.add("the app's own feed is broken (\(reason.message)); Homebrew is not used, because the app pins SUPublicEDKey and only its own feed can carry that signature")
+            return nil
+        }
+        trace?.add("the app's own feed is broken (\(reason.message)); trying Homebrew")
+        guard case .source(let source, lowConfidence: false) = await decideFromHomebrew(app, siblings: siblings, trace: trace),
+              case .homebrewCask(let token) = source else { return nil }
+        switch await HomebrewResolver.resolve(token: token, fetcher: fetcher, environment: environment) {
+        case .failure(let problem):
+            trace?.add("Homebrew: \(token) can't be used (\(problem.message))")
+            return nil
+        case .success(let offer):
+            guard case .success(let newer) = Self.isNewer(offer, than: app) else { return nil }
+            return (source, newer ? offer : nil)
         }
     }
 
@@ -311,7 +356,8 @@ public struct UpdateChecker: Sendable {
             let source = UpdateSource.appStore(trackID: record.trackID)
             trace?.add("App Store lookup (\(storeCountry)): id\(record.trackID) version \(record.version)")
             let offer = UpdateOffer(displayVersion: record.version, downloadURL: record.trackViewURL,
-                                    minimumSystemVersion: record.minimumOSVersion, format: .unknown, source: source)
+                                    minimumSystemVersion: record.minimumOSVersion, format: .unknown, source: source,
+                                    releaseNotes: record.releaseNotes)
             if !record.isMacListing && !app.isWrappedIOSApp {
                 // An iPhone/iPad listing for a Mac app: only an exact version match shows the Mac app is current. Anything
                 // else is left to the App Store rather than guessed from another platform's numbering. The listing's
@@ -358,6 +404,10 @@ public struct UpdateChecker: Sendable {
             return .source(.electron(feed: feed))
         }
         trace?.add("Electron: no usable app-update.yml")
+        return await decideFromHomebrew(app, siblings: siblings, trace: trace)
+    }
+
+    private func decideFromHomebrew(_ app: InstalledApp, siblings: Set<String>, trace: ExplainTrace?) async -> Decision {
         let none = Decision.none(app.bundleID == NoSourceReason.patchedBundleID ? .thisApp : .noPublicFeed)
         // Homebrew's own record of what it installed beats a match by name. A third-party tap's cask is not in the
         // public list, and one that has been withdrawn from it has no update to offer.

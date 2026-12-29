@@ -44,12 +44,12 @@ private typealias AppsListState<Value> = State<Value>
 
 extension AppUpdateRow {
     /// A background-only helper with nothing to offer: kept out of the Updates and Applications lists and counts.
-    var isHiddenBackgroundHelper: Bool { isBackgroundOnly && !hasUpdateToShow }
+    var isHiddenBackgroundHelper: Bool { isBackgroundOnly && !hasUpdateToShow && !isSkipped }
 
-    /// An update exists, whoever installs it (Patched, the App Store, or nobody yet).
+    /// An update exists, whoever installs it (Patched, the App Store, or nobody yet), or while the organisation holds it.
     var hasUpdateToShow: Bool {
         switch status {
-        case .updateAvailable, .notInstallable, .packageUnsupported, .appStoreUpdate: return true
+        case .updateAvailable, .notInstallable, .packageUnsupported, .appStoreUpdate, .held: return true
         default: return false
         }
     }
@@ -61,8 +61,16 @@ extension AppUpdateRow {
         return hasUpdateToShow ? 1 : 2
     }
 
+    /// An App Store copy whose newest version is looked up elsewhere, because the curated catalogue names a source
+    /// for the app (Microsoft's apps, for one). The App Store still updates the copy, so that is what the list says.
+    var isAppStoreCopyCheckedElsewhere: Bool {
+        guard let outcome, outcome.app.isAppStore, let source = outcome.source else { return false }
+        return !source.isAppStore
+    }
+
     /// The badge text, or nil when the app has no source. "?" marks a low-confidence match.
     @_spi(Testing) public var sourceBadge: String? {
+        if isAppStoreCopyCheckedElsewhere { return String(localized: "App Store") }
         let unconfirmed = source.hasSuffix("?")
         let kind = unconfirmed ? String(source.dropLast()) : source
         let name: String
@@ -80,9 +88,21 @@ extension AppUpdateRow {
     /// The cask this app was installed with, from Homebrew's own record.
     public var homebrewToken: String? { outcome?.homebrewToken }
 
+    /// What the list says instead of the status while something is happening to the app.
+    @_spi(Testing) public var listActivity: String? {
+        switch activity {
+        case .idle: return nil
+        case .checking: return String(localized: "Checking…")
+        case .updating: return String(localized: "Updating…")
+        case .rollingBack: return String(localized: "Rolling back…")
+        case .moving: return String(localized: "Moving…")
+        }
+    }
+
     /// The status on the right of the list: short, with the target version for an update.
     @_spi(Testing) public var listStatus: String {
-        if hasUpdateToShow, let latest = latestVersion { return String(localized: "Update to \(latest)") }
+        if hasUpdateToShow, !isHeld, let latest = latestVersion { return String(localized: "Update to \(latest)") }
+        if isSkipped, let latest = latestVersion { return String(localized: "Skipping \(latest)") }
         return statusText      // Patched's own row reads "Update to X" through this when a release was announced
     }
 }
@@ -146,6 +166,8 @@ public struct AppsListView: View {
     private let actions: AppsListActions
     @AppsListState private var query = ""
     @AppsListState private var filter = AppsListFilter.all
+    /// Only the apps that can move from the App Store, after Show Them in the note above the list.
+    @AppsListState private var onlyMovable = false
     @AppsListState private var revealNotice: String?
     @AppsListState private var exportNotice: String?
 
@@ -160,7 +182,9 @@ public struct AppsListView: View {
     }
 
     private var activeFilter: AppsListFilter { AppsListModel.effectiveFilter(filter, rows: controller.applicationsRows) }
-    private var visible: [AppUpdateRow] { AppsListModel.visibleRows(controller.applicationsRows, query: query, filter: activeFilter) }
+    private var visible: [AppUpdateRow] {
+        AppsListModel.visibleRows(onlyMovable ? controller.movableAppStoreRows : controller.applicationsRows, query: query, filter: activeFilter)
+    }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -181,6 +205,15 @@ public struct AppsListView: View {
                     Text(verbatim: report).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Button("Dismiss") { controller.dismissReportNotice() }.buttonStyle(.link).font(.callout)
                 }
+            }
+            if onlyMovable || controller.showsAppStoreMoveNote {
+                AppStoreMoveNote(count: controller.movableAppStoreRows.count, showing: onlyMovable, show: {
+                    query = ""; filter = .all; onlyMovable = true
+                    controller.finishAppStoreMoveNote()
+                }, dismiss: {
+                    onlyMovable = false
+                    controller.finishAppStoreMoveNote()
+                })
             }
             HStack(spacing: 12) {
                 TextField("Search by name or bundle ID", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
@@ -204,12 +237,17 @@ public struct AppsListView: View {
         }
         .padding(MarginScrollView<EmptyView>.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .sheet(item: Binding(get: { controller.sourceSheet }, set: { if $0 == nil { controller.cancelSourceEdit() } })) { _ in
+            UpdateSourceSheetView(controller: controller)
+        }
         // When the Hidden segment goes away (the last hidden app was unhidden), forget it, so hiding another app
         // later does not jump back to Hidden unasked.
         .onChange(of: AppsListModel.availableFilters(controller.applicationsRows)) { offered in
             if !offered.contains(filter) { filter = .all }
         }
-        .appStoreMoveAlert(controller)
+        // Nothing left to move: back to every app.
+        .onChange(of: controller.movableAppStoreRows.isEmpty) { none in if none { onlyMovable = false } }
+        .appStoreMoveSheet(controller)
     }
 
     /// Laid out like the Updates screen's header: the summary first, then Cancel while checking, then the same
@@ -272,7 +310,7 @@ public struct AppsListView: View {
     private var subtitle: String {
         if controller.phase == .checking { return String(localized: "Checking…") }
         guard controller.hasChecked else { return String(localized: "Not checked yet") }
-        let count = AppsListModel.countedRows(controller.applicationsRows, filter: activeFilter)
+        let count = AppsListModel.countedRows(onlyMovable ? controller.movableAppStoreRows : controller.applicationsRows, filter: activeFilter)
         let noun = count == 1 ? String(localized: "1 app") : String(localized: "\(count) apps")
         guard let at = controller.lastCheckedAt else { return noun }
         return String(localized: "\(noun) · checked \(at.formatted(date: .omitted, time: .shortened))")
@@ -358,9 +396,22 @@ private struct AppsListRowView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            Text(verbatim: row.listStatus).font(.callout)
-                .foregroundStyle(row.hasUpdateToShow || row.selfUpdateVersion != nil ? BrandAccent.color : Color.secondary)
-                .lineLimit(1).truncationMode(.tail).frame(maxWidth: 220, alignment: .trailing)
+            if let doing = row.listActivity {
+                HStack(spacing: 6) { ProgressView().controlSize(.small); Text(verbatim: doing).font(.callout).foregroundStyle(.secondary) }
+                    .accessibilityElement(children: .combine)
+            } else {
+                Text(verbatim: row.listStatus).font(.callout)
+                    .foregroundStyle((row.hasUpdateToShow && !row.isHeld) || row.selfUpdateVersion != nil ? BrandAccent.color : Color.secondary)
+                    .lineLimit(1).truncationMode(.tail).frame(maxWidth: 220, alignment: .trailing)
+                if !row.isIgnored, controller.appStoreMove(row) != nil {
+                    // The same question as the menu item: nothing moves on this click.
+                    Button("Move…") { controller.askToMoveFromAppStore(id: row.id) }
+                        .borderedButton(prominent: false)
+                        .disabled(!controller.canMoveFromAppStore(row))
+                        .help(Text("Replaces the App Store copy with the developer's version, so that Patched can keep it up to date"))
+                        .accessibilityLabel(Text("Move \(row.name) to its developer's version"))
+                }
+            }
             Menu { menuItems } label: { Image(systemName: "ellipsis.circle").accessibilityLabel(Text("Actions for \(row.name)")) }
                 .moreActionsMenuStyle()
                 // 12 pt from the status, as on Updates, so the status ends where the header's buttons end.
@@ -378,11 +429,16 @@ private struct AppsListRowView: View {
         if row.canOpenInAppStore {
             Button("Open in App Store") { controller.openInAppStore(id: row.id) }.disabled(row.activity != .idle)
         }
+        SkipVersionMenuItem(row: row, controller: controller)
         AppStoreMoveMenuItems(row: row, controller: controller)
         if controller.canIgnore(row) { Button("Hide") { controller.ignore(id: row.id) } }
         if controller.canStopIgnoring(row) { Button("Unhide") { controller.stopIgnoring(id: row.id) } }
+        if controller.offersSourceEdit(row) || controller.offersMissingAppReport(row) { Divider() }
+        if controller.offersSourceEdit(row) {
+            Button(controller.hasUserSource(row) ? "Change Update Source…" : "Add Update Source…") { controller.editSource(id: row.id) }
+                .disabled(!controller.canEditSource(row))
+        }
         if controller.offersMissingAppReport(row) {
-            Divider()
             Button("Report Missing App…") { controller.reportMissingApp(id: row.id) }.disabled(!controller.canReportMissingApp(row))
         }
     }

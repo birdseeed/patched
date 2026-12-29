@@ -9,6 +9,8 @@ public enum InstallRefusal: Error, Sendable, Equatable {
     case needsAdmin(String)
     /// The download is not a zip or dmg (for example a pkg).
     case unsupportedFormat(String)
+    /// Fresh installs: the app needs the macOS version given, which is newer than this Mac's.
+    case needsNewerMacOS(String)
     /// The update source is not confirmed for installing (Phase 1 marked it not installable).
     case notInstallable(String)
     /// The app has a Mac App Store receipt; the App Store owns its updates.
@@ -56,6 +58,8 @@ public enum InstallRefusal: Error, Sendable, Equatable {
     case noBackup(String)
     /// The newest backup was replaced by an installer package update, which Patched cannot undo.
     case rollbackUnsupported(String)
+    /// The admin helper can only put back the exact version it replaced itself, over the exact version it installed.
+    case rollbackNotRecorded(String)
     case recoveryAmbiguous(String)
     case io(String)
     /// The app replaced itself (for example Sparkle's "install on quit") while Patched was preparing the same
@@ -63,6 +67,8 @@ public enum InstallRefusal: Error, Sendable, Equatable {
     case updatedItself(String)
     /// Self Service: something is already at the destination in ~/Applications. Patched never overwrites it.
     case destinationExists(String)
+    /// The organisation holds this app, or pins it below the version on offer (`AppPolicies`).
+    case heldByOrganisation(String)
     // Admin updates: root-owned replacement (off unless PATCHED_ENABLE_ADMIN_UPDATES=1) and .pkg (on unless PATCHED_ENABLE_PKG_UPDATES=0).
     /// The update needs admin rights but there is nobody at the Mac to answer macOS's prompt
     /// (no graphical login session, for example over SSH, or another user is at the screen).
@@ -105,6 +111,7 @@ public enum InstallRefusal: Error, Sendable, Equatable {
         case .cannotPinIdentity: return "cannot_pin_identity"
         case .needsAdmin: return "needs_admin"
         case .unsupportedFormat: return "unsupported_format"
+        case .needsNewerMacOS: return "needs_newer_macos"
         case .notInstallable: return "not_installable"
         case .appStoreManaged: return "app_store_managed"
         case .appStoreSwap(let problem, _): return problem.code
@@ -138,10 +145,12 @@ public enum InstallRefusal: Error, Sendable, Equatable {
         case .journal: return "journal_error"
         case .noBackup: return "no_backup"
         case .rollbackUnsupported: return "rollback_unsupported"
+        case .rollbackNotRecorded: return "rollback_not_recorded"
         case .recoveryAmbiguous: return "recovery_ambiguous"
         case .io: return "io_error"
         case .updatedItself: return "updated_itself"
         case .destinationExists: return "destination_exists"
+        case .heldByOrganisation: return "held_by_organisation"
         case .needsInteractiveAdmin: return "needs_interactive_admin"
         case .adminDenied: return "admin_denied"
         case .privilegedReplaceFailed: return "privileged_replace_failed"
@@ -165,6 +174,7 @@ public enum InstallRefusal: Error, Sendable, Equatable {
         case .cannotPinIdentity(let d): return "cannot pin the app's identity: \(d)"
         case .needsAdmin(let d): return "needs admin rights, update this app manually: \(d)"
         case .unsupportedFormat(let d): return "unsupported download format: \(d)"
+        case .needsNewerMacOS(let d): return "needs macOS \(d) or later"
         case .notInstallable(let d): return "not installable: \(d)"
         case .appStoreManaged(let d): return "Update in the App Store (\(d))"
         case .appStoreSwap(let problem, let d): return "\(problem.summary): \(d)"
@@ -198,10 +208,12 @@ public enum InstallRefusal: Error, Sendable, Equatable {
         case .journal(let d): return "journal error: \(d)"
         case .noBackup(let d): return "no backup: \(d)"
         case .rollbackUnsupported(let d): return "rollback is not supported for installer packages: \(d)"
+        case .rollbackNotRecorded(let d): return "the admin helper cannot put an earlier version back: \(d)"
         case .recoveryAmbiguous(let d): return "cannot recover automatically: \(d)"
         case .io(let d): return "file error: \(d)"
         case .updatedItself(let d): return "the app updated itself while Patched was working, so Patched installed nothing: \(d)"
         case .destinationExists(let d): return "something is already installed there, so nothing was changed; use Updates for an installed app: \(d)"
+        case .heldByOrganisation(let d): return "your organisation stops this update, so nothing was changed: \(d)"
         case .needsInteractiveAdmin(let d): return "admin updates need you at this Mac to answer macOS's prompt: \(d)"
         case .adminDenied(let d): return "macOS did not grant admin rights, so nothing was changed: \(d)"
         case .privilegedReplaceFailed(let d): return "macOS could not replace the app with admin rights: \(d)"

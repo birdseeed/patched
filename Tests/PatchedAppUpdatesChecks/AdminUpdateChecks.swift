@@ -143,6 +143,41 @@ final class AdminBox: @unchecked Sendable {
                    "result: \(String(describing: result))")
     }
 
+    check("an app owned by the system offers Roll back only when the admin helper replaced that version and is on") {
+        let old = app("Old"), new = app("New"), mine = app("Mine")
+        let installer = FakeInstaller()
+        var replaced = try backup(new)
+        replaced.replacedByHelper = true
+        installer.backups = [try backup(old), replaced, try backup(mine)]
+        let owned: Set<String> = [old.path, new.path]
+        for on in [true, false] {
+            let controller = makeController(outcomes: [old, new, mine].map { outcome($0, .upToDate) }, installer: installer,
+                                            likelyNeedsAdmin: { owned.contains($0) })
+            controller.helperActive = { on }
+            await runCheck(controller)
+            let offered = Set(controller.rows.filter { controller.canRollBack($0) }.map(\.name))
+            try expect(offered == (on ? ["New", "Mine"] : ["Mine"]), "helper \(on ? "on" : "off"): \(offered)")
+        }
+    }
+
+    check("an App Store copy kept from a move is never offered as Roll back") {
+        let a = app("Alpha")
+        let folder = NSTemporaryDirectory() + "store-backup-\(UUID().uuidString)"
+        defer { try? FileManager.default.removeItem(atPath: folder) }
+        var record = try backup(a)
+        record.folder = folder
+        let copy = folder + "/" + record.appName
+        try FileManager.default.createDirectory(atPath: copy + "/Contents", withIntermediateDirectories: true)
+        for fromStore in [false, true] {
+            if fromStore { try FileManager.default.createDirectory(atPath: copy + "/Contents/_MASReceipt", withIntermediateDirectories: true) }
+            let installer = FakeInstaller()
+            installer.backups = [record]
+            let controller = makeController(outcomes: [outcome(a, .upToDate)], installer: installer, adminUpdates: true)
+            await runCheck(controller)
+            try expect((controller.rows[0].rollbackVersion == nil) == fromStore, "from the App Store \(fromStore): \(String(describing: controller.rows[0].rollbackVersion))")
+        }
+    }
+
     check("admin on: Roll back is an explicit click and passes consent; off, it never does") {
         for enabled in [false, true] {
             let a = app("Alpha")

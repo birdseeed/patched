@@ -823,6 +823,7 @@ extension NativeClientSession {
         // Launch: drop runs older than 90 days or beyond the last 500, then show the newest in the menu.
         appUpdates.history?.prune(now: Date())
         appUpdates.reloadHistory()
+        appUpdates.statusReporter?.removeUnlessOn()
         let openUpdates: @MainActor () -> Void = { [weak self] in
             self?.navigation.select(.updates)
             showMainWindow()

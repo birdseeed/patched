@@ -23,6 +23,8 @@ import PatchedShell
         try expect(state.mainDestinations == [.updates, .available, .applications, .history] && state.lowerDestinations == expectedLower,
                    "Available missing or misplaced: \(state.mainDestinations)")
         try expect(state.label(for: .available) == "Available", "Available label")
+        state.setAvailableShown(true, isCatalogue: true)
+        try expect(state.label(for: .available) == "Catalogue", "Catalogue label")
         state.setAvailableShown(false)
         try expect(state.mainDestinations == expectedMain, "Available not removed again")
     }

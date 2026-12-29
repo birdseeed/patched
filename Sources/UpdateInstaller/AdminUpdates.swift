@@ -317,6 +317,19 @@ public enum PackageSignature {
     }
 }
 
+extension Unpacker {
+    /// `pkgutil --expand-full <package> <destination>`: the files inside a flat package, laid out by component. Runs none of
+    /// its scripts. `destination` must not exist yet: pkgutil makes it.
+    public static func expandPackage(_ package: String, into destination: String, budget: UnpackBudget, downloadBytes: Int64) throws {
+        let volume = (destination as NSString).deletingLastPathComponent
+        let result = ProcessRunner.run("/usr/sbin/pkgutil", ["--expand-full", package, destination], timeout: UnpackLimits.dittoTimeout,
+                                       pollInterval: budget.pollInterval,
+                                       watchdog: budget.watchdog(watching: destination, volume: volume, downloadBytes: downloadBytes))
+        if let reason = result.abortedBy { throw InstallRefusal.unpackTooLarge(reason) }
+        guard result.succeeded else { throw InstallRefusal.unpackFailed("pkgutil --expand-full: \(result.summary)") }
+    }
+}
+
 // MARK: Developer packages (VendorPackages): the Distribution's version
 
 /// Reads the Distribution of a package that has already passed `PackageVerifying`. The package is still treated
@@ -564,7 +577,8 @@ public struct VersionPollingWaiter: InstallerCompletionWaiting {
 ///
 /// With the privileged helper (`helper`, see PrivilegedHelper.swift) turned on and approved, both parts are open
 /// without a person at the Mac and without a prompt: root-owned apps are replaced by the helper and packages are
-/// installed by it, so Update All and automatic runs include them. Rollbacks never use the helper.
+/// installed by it, so Update All and automatic runs include them. A rollback through the helper is always a person's
+/// own action, with macOS's administrator prompt each time (HelperRollback.swift).
 public struct AdminUpdatePath: Sendable {
     public let replacer: any PrivilegedReplacing
     public let packages: any PackageVerifying
@@ -581,15 +595,23 @@ public struct AdminUpdatePath: Sendable {
     public let allowsPackages: Bool
     /// The privileged helper, when this build can use one. Whether it is in use is read at each use (`helperActive`).
     public let helper: (any PrivilegedHelperServing)?
+    /// Asks for an administrator's approval to roll back through the helper.
+    public let rollbackAuthorizer: any RollbackAuthorizing
+    /// Patched's signed install catalogue, when it identifies the package of the app with this bundle ID. The helper
+    /// checks it again itself. nil: a package that doesn't name the app is refused.
+    public let packageList: @Sendable (String) async -> SignedInstallCatalogue?
 
     public init(replacer: any PrivilegedReplacing, packages: any PackageVerifying, opener: any PackageInstallerOpening,
                 waiter: any InstallerCompletionWaiting, session: any InteractiveSessionChecking,
                 distributions: any PackageDistributionReading = SystemPackageDistributionReader(),
                 packageRoutes: @escaping @Sendable (String?) -> VendorPackageRoute? = { VendorPackages.route(forBundleID: $0) },
-                allowsReplacement: Bool, allowsPackages: Bool, helper: (any PrivilegedHelperServing)? = nil) {
+                allowsReplacement: Bool, allowsPackages: Bool, helper: (any PrivilegedHelperServing)? = nil,
+                rollbackAuthorizer: any RollbackAuthorizing = SystemRollbackAuthorizer(),
+                packageList: @escaping @Sendable (String) async -> SignedInstallCatalogue? = { _ in nil }) {
         self.replacer = replacer; self.packages = packages; self.opener = opener; self.waiter = waiter; self.session = session
         self.distributions = distributions; self.packageRoutes = packageRoutes
         self.promptReplacement = allowsReplacement; self.allowsPackages = allowsPackages; self.helper = helper
+        self.rollbackAuthorizer = rollbackAuthorizer; self.packageList = packageList
     }
 
     /// The helper is registered, approved and wanted right now.
@@ -600,20 +622,22 @@ public struct AdminUpdatePath: Sendable {
     var updateReplacer: any PrivilegedReplacing { helper.flatMap { $0.isActive ? HelperPrivilegedReplacer(helper: $0) : nil } ?? replacer }
 
     /// The real macOS pieces, with the chosen parts switched on.
-    public static func system(replacement: Bool, packages: Bool, helper: (any PrivilegedHelperServing)? = nil) -> AdminUpdatePath {
+    public static func system(replacement: Bool, packages: Bool, helper: (any PrivilegedHelperServing)? = nil,
+                              packageList: @escaping @Sendable (String) async -> SignedInstallCatalogue? = { _ in nil }) -> AdminUpdatePath {
         AdminUpdatePath(replacer: WorkspacePrivilegedReplacer(), packages: SystemPackageVerifier(), opener: SystemInstallerOpener(),
                         waiter: VersionPollingWaiter(), session: ConsoleSessionCheck(),
-                        allowsReplacement: replacement, allowsPackages: packages, helper: helper)
+                        allowsReplacement: replacement, allowsPackages: packages, helper: helper, packageList: packageList)
     }
 
     /// The real pieces for whichever parts are switched on (environment variable or CLI flag); nil when neither is.
     public static func ifEnabled(adminFlag: Bool = false, packageFlag: Bool = false,
-                                 environment: [String: String] = ProcessInfo.processInfo.environment) -> AdminUpdatePath? {
+                                 environment: [String: String] = ProcessInfo.processInfo.environment,
+                                 packageList: @escaping @Sendable (String) async -> SignedInstallCatalogue? = { _ in nil }) -> AdminUpdatePath? {
         let replacement = adminFlag || AdminUpdateFlag.isEnabled(environment: environment)
         let packages = packageFlag || AdminUpdateFlag.isPackageEnabled(environment: environment)
         // The helper is used whenever it is approved (read at each use).
         let helper = XPCPrivilegedHelper()
         return replacement || packages || helper.isActive
-            ? system(replacement: replacement, packages: packages, helper: helper) : nil
+            ? system(replacement: replacement, packages: packages, helper: helper, packageList: packageList) : nil
     }
 }

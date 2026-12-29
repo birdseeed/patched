@@ -13,8 +13,9 @@ public enum AppsListCSV {
         let sorted = rows.filter { $0.status != .pending }
             .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
         for row in sorted {
-            let cells = [row.name, row.bundleID ?? "", row.installedVersion, row.hasUpdateToShow ? (row.latestVersion ?? "") : "",
-                         row.hasUpdateToShow ? yes : no, row.statusText, row.sourceBadge ?? "", row.outcome?.source?.locator ?? "",
+            let cells = [row.name, row.bundleID ?? "", row.installedVersion, row.hasUpdateToShow || row.isSkipped ? (row.latestVersion ?? "") : "",
+                         row.hasUpdateToShow ? yes : no, row.statusText, row.sourceBadge ?? "",
+                         row.isAppStoreCopyCheckedElsewhere ? "" : row.outcome?.source?.locator ?? "",
                          row.isIgnored ? yes : no, row.isBackgroundOnly ? yes : no, row.path, row.homebrewToken ?? ""]
             lines.append(cells.map(HistoryCSV.cell).joined(separator: ","))
         }

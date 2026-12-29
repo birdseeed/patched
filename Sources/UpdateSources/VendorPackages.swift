@@ -45,7 +45,7 @@ public struct VendorPackageRoute: Sendable, Equatable {
     public func packageOffer(for offer: UpdateOffer) -> UpdateOffer {
         UpdateOffer(displayVersion: offer.displayVersion, buildVersion: offer.buildVersion, downloadURL: packageURL,
                     format: .pkg, source: offer.source, minimumAutoupdateVersion: offer.minimumAutoupdateVersion,
-                    informational: offer.informational)
+                    informational: offer.informational, releaseNotes: offer.releaseNotes)
     }
 }
 

@@ -149,6 +149,16 @@ private func run(_ start: Date, trigger: HistoryRun.Trigger = .updateAll, items:
                    "pkg-only: \(String(describing: store2.runs().first?.summary))")
     }
 
+    check("history: a skipped version is named, so the run doesn't claim everything is up to date") {
+        let (rig, store) = historyRig([outcome(app("Alpha"), .upToDate), outcome(app("Bravo"), .updateAvailable(offer("2.0")))])
+        let skips = SkippedVersions(store: MemorySkippedVersionStore(), managed: ManagedPreferences(reader: NoManagedPreferences()))
+        rig.controller.skippedVersions = skips
+        await runCheck(rig.controller); rig.controller.skipVersion(id: "/Fake/Bravo.app")
+        rig.clock.date = at(11, 2, 0); rig.scheduler.start(); await rig.settle()
+        try expect(store.runs().first?.summary == "Checked 2 apps, all up to date, 1 version skipped",
+                   "summary: \(String(describing: store.runs().first?.summary))")
+    }
+
     check("history: an app whose check failed is not counted as up to date") {
         let (rig, store) = historyRig([outcome(app("Alpha"), .upToDate), outcome(app("Bravo"), .upToDate),
                                        outcome(app("Charlie"), .refused(.network("feed returned 500")))])

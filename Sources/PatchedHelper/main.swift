@@ -5,6 +5,7 @@
 import Foundation
 import Darwin
 import UpdateInstaller
+import UpdateSources
 
 guard getuid() == 0, geteuid() == 0 else {
     FileHandle.standardError.write(Data("PatchedHelper must be started by launchd as root\n".utf8))
@@ -63,6 +64,44 @@ final class Exported: NSObject, PatchedHelperProtocol, @unchecked Sendable {
             defer { idle.end() }
             do { try service.installPackage(at: package, forApplicationAt: target, caller: caller); reply(nil) }
             catch { reply(HelperPolicy.reply(error)) }
+        }
+    }
+
+    func installPackage(at package: String, forApplicationAt target: String, list: Data, signature: String,
+                        reply: @escaping @Sendable (String?) -> Void) {
+        let caller = caller
+        idle.begin()
+        work.async {
+            defer { idle.end() }
+            do {
+                try service.installPackage(at: package, forApplicationAt: target,
+                                           list: SignedInstallCatalogue(data: list, signatureText: signature), caller: caller)
+                reply(nil)
+            } catch { reply(HelperPolicy.reply(error)) }
+        }
+    }
+
+    func rollBackApplication(at target: String, toBundleAt staged: String, grant: Data, reply: @escaping @Sendable (String?) -> Void) {
+        let caller = caller
+        idle.begin()
+        work.async {
+            defer { idle.end() }
+            do { try service.rollBackApplication(at: target, toBundleAt: staged, grant: grant, caller: caller); reply(nil) }
+            catch { reply(HelperPolicy.reply(error)) }
+        }
+    }
+
+    func installCatalogueApp(_ bundleID: String, fromPackageAt package: String, list: Data, signature: String, grant: Data,
+                             reply: @escaping @Sendable (String?) -> Void) {
+        let caller = caller
+        idle.begin()
+        work.async {
+            defer { idle.end() }
+            do {
+                try service.installCatalogueApp(bundleID, fromPackageAt: package,
+                                                list: SignedInstallCatalogue(data: list, signatureText: signature), grant: grant, caller: caller)
+                reply(nil)
+            } catch { reply(HelperPolicy.reply(error)) }
         }
     }
 

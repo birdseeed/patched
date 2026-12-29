@@ -137,7 +137,9 @@ final class FakeInstaller: AppUpdateInstalling, @unchecked Sendable {
     var moveHandler: @Sendable (AppStoreSwap, String) async throws -> AppUpdateReport = { _, _ in
         AppUpdateReport(status: "moved_from_app_store", fromVersion: "1.0", toVersion: "2.0", backupFolder: "/b")
     }
-    func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool) async throws -> AppUpdateReport {
+    func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool,
+                          progress: UpdateProgressHandler?) async throws -> AppUpdateReport {
+        lock.withLock { _progress = progress }
         recorder.note("move \((path as NSString).lastPathComponent) quit=\(quitIfRunning)")
         return try await moveHandler(swap, path)
     }
@@ -280,6 +282,46 @@ check("update: success text is OutcomeText wording and the row becomes up to dat
     try expect(row.status == .upToDate && row.installedVersion == "2.0" && row.activity == .idle, "row after update: \(row)")
     try expect(installer.recorder.events.contains("update Bravo quit=false"), "first attempt must not quit")
     try expect(!controller.isWorking, "still working")
+}
+
+check("update: the line above the list counts again as soon as one app has changed") {
+    let a = app("Alpha"), b = app("Bravo")
+    let installer = FakeInstaller()
+    installer.backups = [try backup(b, version: "0.9")]
+    let controller = makeController(outcomes: [outcome(a, .updateAvailable(offer("2.0"))), outcome(b, .updateAvailable(offer("2.0")))], installer: installer)
+    await runCheck(controller)
+    try expect(controller.summary == "2 apps checked, 2 with updates available.", "before: \(controller.summary)")
+    await runOperation(controller) { controller.update(id: a.path) }
+    try expect(controller.summary == "2 apps checked, 1 with updates available.", "after one update: \(controller.summary)")
+    installer.updateHandler = { _, _ in throw InstallRefusal.download("offline") }
+    await runOperation(controller) { controller.update(id: b.path) }
+    try expect(controller.summary == "2 apps checked, 1 with updates available.", "after a failed update: \(controller.summary)")
+    // The app was open: the update that the user then confirms counts too.
+    installer.updateHandler = { outcome, quit in
+        guard quit else { throw InstallRefusal.appRunning("Bravo") }
+        return AppUpdateReport(status: "installed", fromVersion: "1.0", toVersion: "2.0", backupFolder: "/b")
+    }
+    await runOperation(controller) { controller.update(id: b.path) }
+    await runOperation(controller) { controller.confirmQuit() }
+    try expect(controller.summary == "2 apps checked, 0 with updates available.", "after a confirmed quit: \(controller.summary)")
+}
+
+check("rollback: the line above the list counts again after a rollback, and after one that needed the app to quit") {
+    let a = app("Alpha"), b = app("Bravo")
+    let installer = FakeInstaller()
+    installer.backups = [try backup(a, version: "0.9"), try backup(b, version: "0.9")]
+    installer.rollbackHandler = { path, quit in
+        guard quit || !path.contains("Bravo") else { throw InstallRefusal.appRunning("Bravo") }
+        return AppUpdateReport(status: "rolled_back", fromVersion: "1.0", toVersion: "0.9", backupFolder: "/b2")
+    }
+    let controller = makeController(outcomes: [outcome(a, .updateAvailable(offer("2.0"))), outcome(b, .updateAvailable(offer("2.0")))], installer: installer)
+    await runCheck(controller)
+    try expect(controller.summary == "2 apps checked, 2 with updates available.", "before: \(controller.summary)")
+    await runOperation(controller) { controller.rollBack(id: a.path) }
+    try expect(controller.summary == "2 apps checked, 1 with updates available.", "after one rollback: \(controller.summary)")
+    await runOperation(controller) { controller.rollBack(id: b.path) }
+    await runOperation(controller) { controller.confirmQuit() }
+    try expect(controller.summary == "2 apps checked, 0 with updates available.", "after a confirmed quit: \(controller.summary)")
 }
 
 check("result lines: the app's translatable wording reads the same in English as the command line's") {
@@ -834,6 +876,8 @@ registerMenuAndManualAdminChecks()
 registerAppsListChecks()
 registerNoSourceActionChecks()
 registerMissingAppReportChecks()
+registerUpdateSourceChecks()
+registerMacUpdaterImportChecks()
 registerSelfUpdateChecks()
 registerProgressAndCancelChecks()
 registerSelfServiceChecks()
@@ -850,6 +894,9 @@ registerHistoryExportChecks()
 registerWhatsNewChecks()
 registerUpgradeChecks()
 registerUpdateWaitChecks()
+registerSkipVersionChecks()
+registerReleaseNotesChecks()
+registerOrganisationChecks()
 registerHomebrewScreenChecks()
 
 var failures = 0

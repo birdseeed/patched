@@ -523,6 +523,26 @@ extension Optional {
     func loadIcon(forPath path: String) async -> NSImage? { tile }
 }
 
+/// As `paintView`, but gives the view time to load what it fetches in a `task`, such as icons.
+@MainActor func paintLoadedView<V: View>(_ view: V, width: CGFloat, height: CGFloat, dark: Bool = false) async throws -> Data {
+    _ = NSApplication.shared.setActivationPolicy(.prohibited)
+    let host = NSHostingView(rootView: view.frame(width: width, height: height, alignment: .top)
+        .background(dark ? Color.black : Color.white).environment(\.colorScheme, dark ? .dark : .light))
+    host.frame = NSRect(x: 0, y: 0, width: width, height: height)
+    host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+    let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = host
+    defer { window.close() }
+    for _ in 0..<20 {
+        host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+        try await Task.sleep(nanoseconds: 50_000_000)
+    }
+    guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { throw CheckFailure(description: "bitmap unavailable") }
+    host.cacheDisplay(in: host.bounds, to: bitmap)
+    guard let png = bitmap.representation(using: .png, properties: [:]) else { throw CheckFailure(description: "png unavailable") }
+    return png
+}
+
 @MainActor func paintView<V: View>(_ view: V, width: CGFloat, height: CGFloat, dark: Bool = false) throws -> Data {
     let app = NSApplication.shared
     if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }

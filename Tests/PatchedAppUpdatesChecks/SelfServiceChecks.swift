@@ -75,12 +75,68 @@ private final class CountingFetcher: HTTPFetching, @unchecked Sendable {
     }
 }
 
+/// Patched's own list, which arrives only when it is fetched.
+private final class FakeCatalogue: InstallCatalogueProviding, @unchecked Sendable {
+    private let lock = NSLock()
+    private var kept: InstallCatalogue?
+    private var next: InstallCatalogue?
+    private var _fetches = 0
+    /// Where the icons are, by bundle ID; nil has none.
+    private let icons: String?
+    init(_ next: InstallCatalogue?, icons: String? = nil) { self.next = next; self.icons = icons }
+    var fetches: Int { lock.withLock { _fetches } }
+    func publish(_ list: InstallCatalogue?) { lock.withLock { next = list } }
+    func catalogue(fetching: Bool) async -> InstallCatalogue? {
+        lock.withLock {
+            if fetching { _fetches += 1; if let next { kept = next } }
+            return kept
+        }
+    }
+    func signedList() async -> SignedInstallCatalogue? {
+        lock.withLock { kept }.map { SignedInstallCatalogue(data: Data("serial \($0.serial)".utf8), signatureText: "signed") }
+    }
+    func icon(for app: InstallCatalogue.App) async -> Data? {
+        icons.flatMap { FileManager.default.contents(atPath: $0 + "/" + app.bundleID + ".png") }
+    }
+}
+
+/// The admin helper's place for apps that come as packages.
+private final class FakePackages: CataloguePackageInstalling, @unchecked Sendable {
+    private let lock = NSLock()
+    private var on: Bool
+    private var _installed: [(name: String, list: SignedInstallCatalogue)] = []
+    private let refusal: InstallRefusal?
+    init(on: Bool = true, refusal: InstallRefusal? = nil) { self.on = on; self.refusal = refusal }
+    var isAvailable: Bool { lock.withLock { on } }
+    func turnOn() { lock.withLock { on = true } }
+    var installed: [(name: String, list: SignedInstallCatalogue)] { lock.withLock { _installed } }
+    func install(_ entry: SelfServiceEntry, list: SignedInstallCatalogue, progress: UpdateProgressHandler?) async throws -> FreshInstallReport {
+        lock.withLock { _installed.append((entry.name, list)) }
+        if let refusal { throw refusal }
+        return FreshInstallReport(appName: entry.packageApp ?? "?", bundleID: entry.bundleID ?? "?", path: "/Applications/" + (entry.packageApp ?? "?"),
+                                  version: "2.0", folder: "/Applications")
+    }
+}
+
+/// `packages`: which of the names come as installer packages.
+private func publicList(_ names: [String], packages: Set<String> = []) throws -> InstallCatalogue {
+    let apps = names.map { name -> [String: Any] in
+        var app: [String: Any] = ["name": name, "bundleID": "com.example." + name.lowercased(), "teamID": teamA, "category": "Utilities",
+         "description": ["en": "About \(name).", "zh-Hans": "关于 \(name)。"], "source": ["homebrewCask": name.lowercased()]]
+        if packages.contains(name) { app["packageApp"] = name + ".app" }
+        return app
+    }
+    return try InstallCatalogue.decode(JSONSerialization.data(withJSONObject: ["version": 1, "serial": 1, "expires": "2027-06-30T00:00:00Z", "apps": apps] as [String: Any]))
+}
+
 @MainActor private func rig(_ fixture: Fixture, installer: any SelfServiceInstalling = FakeSelfService(),
-                            updates: AppUpdatesController? = nil) -> (SelfServiceController, AppUpdatesController) {
+                            updates: AppUpdatesController? = nil,
+                            publicCatalogue: PublicInstallCatalogue? = nil) -> (SelfServiceController, AppUpdatesController) {
     let updates = updates ?? makeController(outcomes: [])
     let controller = SelfServiceController(updates: updates, catalogue: { fixture.catalogue },
                                            scan: { fixture.apps.map { AppUpdateScannedApp(app: $0, icon: nil) } },
-                                           teamID: { fixture.team($0) }, installer: installer)
+                                           teamID: { fixture.team($0) }, installer: installer,
+                                           publicCatalogue: publicCatalogue)
     return (controller, updates)
 }
 
@@ -284,6 +340,175 @@ private final class CountingFetcher: HTTPFetching, @unchecked Sendable {
         try expect(controller.row(id: alpha) == nil || controller.row(id: alpha)?.result?.text.contains("catalogue changed") == true,
                    "\(String(describing: controller.row(id: alpha)))")
     }
+
+    check("catalogue: Patched's own list is fetched only for the screen, and an app from it is installed by its own installer") {
+        let fixture = Fixture([])
+        fixture.catalogue = .notManaged
+        fixture.add(InstalledApp(name: "Bravo", path: "/Applications/Bravo.app", bundleID: "com.example.bravo", shortVersion: "1", build: "1"), team: teamA)
+        let list = FakeCatalogue(try publicList(["Charlie", "Alpha", "Bravo"]))
+        let own = FakeSelfService(), organisations = FakeSelfService()
+        own.handler = { entry, _ in
+            FreshInstallReport(appName: entry.name + ".app", bundleID: entry.bundleID ?? "", path: "/Applications/\(entry.name).app", version: "2.0 (200)", folder: "/Applications")
+        }
+        let (controller, _) = rig(fixture, installer: organisations, publicCatalogue:
+            PublicInstallCatalogue(settings: .inMemory(), provider: list, installer: own, language: "zh-Hans"))
+        await controller.reload()
+        try expect(list.fetches == 0 && controller.rows.isEmpty && controller.isPublic && !controller.isManaged, "fetched before the screen was shown")
+        try expect(controller.emptyStateText() == SelfServiceController.notLoadedText && controller.canRetryLoading, "nothing loaded yet")
+        await controller.reload(fetching: true)
+        try expect(controller.visibleRows().map(\.name) == ["Alpha", "Charlie"], "\(controller.visibleRows().map(\.name))")
+        try expect(controller.rows[0].description == "关于 Alpha。" && controller.rows[0].catalogueApp?.bundleID == "com.example.alpha", "row details")
+        try expect(!controller.canRetryLoading && !controller.isFetching && controller.summaryText == "2 apps available to install.", controller.summaryText)
+        // An app signed by the same developer counts as installed however it arrived, so it is never offered.
+        try expect(controller.rows[1].state == .installed && !controller.canInstall(controller.rows[1]), "Bravo is offered")
+        controller.install(id: controller.rows[0].id)
+        await controller.waitUntilIdle()
+        try expect(own.installed == ["Alpha"] && organisations.installed.isEmpty, "\(own.installed) \(organisations.installed)")
+        try expect(controller.rows[0].result?.text == "Alpha: installed 2.0 (200) in /Applications", "\(String(describing: controller.rows[0].result))")
+        try expect(list.fetches == 1, "installing fetched the list again")
+        // An app taken off the list before the click is not installed.
+        list.publish(try publicList(["Alpha"]))
+        _ = await list.catalogue(fetching: true)
+        controller.install(id: "public:com.example.charlie")
+        await controller.waitUntilIdle()
+        try expect(own.installed == ["Alpha"], "installed an app that left the list")
+    }
+
+    check("catalogue: an app that comes as an installer package goes through the admin helper, or says what to turn on") {
+        let fixture = Fixture([])
+        fixture.catalogue = .notManaged
+        let list = FakeCatalogue(try publicList(["Alpha", "Bravo"], packages: ["Bravo"]))
+        let own = FakeSelfService(), packages = FakePackages(on: false)
+        let (controller, _) = rig(fixture, publicCatalogue:
+            PublicInstallCatalogue(settings: .inMemory(), provider: list, installer: own, packages: packages, language: "en"))
+        await controller.reload(fetching: true)
+        try expect(controller.rows.map(\.state) == [.available, .needsHelper], "\(controller.rows.map(\.state))")
+        try expect(controller.action(for: controller.rows[1]) == .none && !controller.canInstall(controller.rows[1]) && controller.installableCount == 1, "offered without the helper")
+        try expect(controller.rows[1].statusText.contains("Update apps that need admin rights"), controller.rows[1].statusText)
+        controller.install(id: controller.rows[1].id)
+        await controller.waitUntilIdle()
+        try expect(packages.installed.isEmpty && own.installed.isEmpty, "installed without the helper")
+        packages.turnOn()
+        await controller.reload()
+        try expect(controller.rows[1].state == .available, "still not offered with the helper on")
+        controller.install(id: controller.rows[1].id)
+        await controller.waitUntilIdle()
+        try expect(packages.installed.map(\.name) == ["Bravo"] && own.installed.isEmpty, "went the wrong way")
+        try expect(packages.installed.first?.list == SignedInstallCatalogue(data: Data("serial 1".utf8), signatureText: "signed"), "not the signed list")
+        try expect(controller.rows[1].state == .done, "\(controller.rows[1].state)")
+    }
+
+    check("catalogue: a package whose app fails its checks is not called installed, and a cancelled password changes nothing") {
+        for (refusal, words) in [(InstallRefusal.unresolved("x"), "Don't open it"), (.adminDenied("x"), "nothing was changed"),
+                                 (.adminReplaceUnavailable("x"), "Update apps that need admin rights")] {
+            let fixture = Fixture([])
+            fixture.catalogue = .notManaged
+            let (controller, _) = rig(fixture, publicCatalogue: PublicInstallCatalogue(
+                settings: .inMemory(), provider: FakeCatalogue(try publicList(["Bravo"], packages: ["Bravo"])), installer: FakeSelfService(),
+                packages: FakePackages(refusal: refusal), language: "en"))
+            await controller.reload(fetching: true)
+            controller.install(id: controller.rows[0].id)
+            await controller.waitUntilIdle()
+            let text = controller.rows[0].result?.text ?? ""
+            try expect(controller.rows[0].result?.kind == .failure && text.contains(words), text)
+        }
+    }
+
+    check("catalogue: an organisation's list, even a broken one, replaces Patched's own") {
+        let fixture = Fixture([entryDictionary("Zulu")])
+        let list = FakeCatalogue(try publicList(["Alpha"]))
+        let (controller, _) = rig(fixture, publicCatalogue: PublicInstallCatalogue(settings: .inMemory(), provider: list, installer: FakeSelfService(), language: "en"))
+        await controller.reload(fetching: true)
+        try expect(controller.rows.map(\.name) == ["Zulu"] && controller.isManaged && !controller.isPublic, "\(controller.rows.map(\.name))")
+        fixture.catalogue = .invalid(reason: SelfServiceCatalogue.invalidCatalogueReason)
+        await controller.reload(fetching: true)
+        try expect(controller.rows.isEmpty && controller.catalogueProblem != nil && !controller.isPublic && list.fetches == 0, "a broken list let Patched's own in")
+        fixture.catalogue = .notManaged
+        await controller.reload(fetching: true)
+        try expect(controller.rows.map(\.name) == ["Alpha"] && controller.isPublic && controller.catalogueProblem == nil, "Patched's own did not come back")
+    }
+
+    check("catalogue: a list that can't be loaded offers Try Again, and the setting switches it off") {
+        let fixture = Fixture([])
+        fixture.catalogue = .notManaged
+        let list = FakeCatalogue(nil), settings = InstallCatalogueSettings.inMemory()
+        let (controller, updates) = rig(fixture, publicCatalogue: PublicInstallCatalogue(settings: settings, provider: list, installer: FakeSelfService(), language: "en"))
+        let navigation = ShellNavigation(destination: .updates)
+        let session = NativeClientSession(navigation: navigation, appUpdates: updates, selfService: controller, installCatalogue: settings)
+        try expect(navigation.availableShown && navigation.label(for: .available) == "Catalogue", "not listed as Catalogue")
+        await controller.reload(fetching: true)
+        try expect(controller.canRetryLoading && controller.emptyStateText() == SelfServiceController.notLoadedText, "no retry")
+        list.publish(try publicList(["Alpha"]))
+        await controller.reload(fetching: true)
+        try expect(controller.rows.count == 1 && !controller.canRetryLoading, "retry")
+        settings.set(false)
+        try await eventually("Catalogue to be hidden") { !navigation.availableShown }
+        await session.reloadSelfService()
+        try expect(controller.rows.isEmpty && !controller.isPublic && list.fetches == 2, "rows left after switching off")
+        fixture.catalogue = SelfServiceCatalogue.parse(array: [entryDictionary("Zulu")])!
+        await session.reloadSelfService()
+        try await eventually("Available to be listed") { navigation.availableShown }
+        try expect(navigation.label(for: .available) == "Available", "an organisation's list is still called Available")
+    }
+
+    check("catalogue: the real list renders with its icons at both window sizes, in light, dark and Chinese; written to PATCHED_CATALOGUE_PNGS") {
+        let folder = sourcesRoot() + "/../catalogue"
+        let real = try InstallCatalogue.decode(Data(contentsOf: URL(fileURLWithPath: folder + "/install-catalogue.json")))
+        let fixture = Fixture([])
+        fixture.catalogue = .notManaged
+        @MainActor func screen(_ language: String, icons: String?) async -> SelfServiceController {
+            let (controller, _) = rig(fixture, publicCatalogue: PublicInstallCatalogue(settings: .inMemory(), provider: FakeCatalogue(real, icons: icons),
+                                                                                       installer: FakeSelfService(), language: language))
+            await controller.reload(fetching: true)
+            return controller
+        }
+        let english = await screen("en", icons: folder + "/icons"), chinese = await screen("zh-Hans", icons: folder + "/icons"), plain = await screen("en", icons: nil)
+        try expect(english.visibleRows().count == real.apps.count, "rows missing")
+        for (width, height) in [(500, 520), (820, 560)] {
+            let light = try await paintLoadedView(AvailableView(controller: english), width: CGFloat(width), height: CGFloat(height))
+            let dark = try await paintLoadedView(AvailableView(controller: english), width: CGFloat(width), height: CGFloat(height), dark: true)
+            let translated = try await paintLoadedView(AvailableView(controller: chinese), width: CGFloat(width), height: CGFloat(height))
+            let noIcons = try await paintLoadedView(AvailableView(controller: plain), width: CGFloat(width), height: CGFloat(height))
+            try expect(light != dark && light != translated && light != noIcons, "icons or text missing at \(width)")
+            let image = try ink(light), scale = max(1, image.width / width)
+            // The list is long enough to scroll, and the scroll bar is in the picture, inside the 20 point margin. On that side,
+            // look between the rows and the bar: a row that ran on would cross it.
+            for y in stride(from: 0, to: image.height, by: 3) {
+                for x in list(from: image.width - 19 * scale, to: image.width - 16 * scale) + list(from: 0, to: 6 * scale) {
+                    let (r, g, b) = image.pixel(x, y)
+                    try expect(r > 235 && g > 235 && b > 235, "content runs into the margin at \(width) (x \(x), y \(y))")
+                }
+            }
+            if let output = ProcessInfo.processInfo.environment["PATCHED_CATALOGUE_PNGS"] {
+                for (name, png) in [("light", light), ("dark", dark), ("chinese", translated)] {
+                    try png.write(to: URL(fileURLWithPath: "\(output)/catalogue-\(name)-\(width).png"))
+                }
+            }
+        }
+    }
+
+    check("catalogue: on by default, off where an organisation installs Patched, and a managed value is locked") {
+        let defaults = InstallCatalogueSettings.inMemory()
+        try expect(defaults.isOn && !defaults.isLocked, "default")
+        defaults.set(false)
+        try expect(!defaults.isOn, "switching off")
+        let organisation = InstallCatalogueSettings.inMemory(organisationInstall: true)
+        try expect(!organisation.isOn && !organisation.isLocked, "organisation default")
+        organisation.set(true)
+        try expect(organisation.isOn, "a person's own choice")
+        for (value, on) in [(true as Any, true), (false as Any, false), ("yes" as Any, false)] {
+            let managed = InstallCatalogueSettings.inMemory(managed: ManagedPreferences(reader: ForcedCatalogue(value: value)), organisationInstall: true, true)
+            try expect(managed.isOn == on && managed.isLocked, "managed \(value)")
+            managed.set(!on)
+            try expect(managed.isOn == on, "a managed value changed")
+        }
+    }
+}
+
+private struct ForcedCatalogue: ManagedPreferenceReading {
+    let value: Any
+    func isForced(_ key: String) -> Bool { key == InstallCatalogueSettings.key }
+    func forcedValue(forKey key: String) -> Any? { isForced(key) ? value : nil }
 }
 
 // MARK: Available screen
@@ -473,6 +698,8 @@ private func list(from: Int, to: Int) -> [Int] { Array(from..<to) }
 @MainActor enum AvailableViewTexts {
     static var all: [String] {
         [SelfServiceController.notManagedText, SelfServiceController.nothingLeftText, SelfServiceController.noMatchText,
-         SelfServiceController.installedHereText, SelfServiceRow.needsAdminReason]
+         SelfServiceController.installedHereText, SelfServiceRow.needsAdminReason,
+         SelfServiceController.publicIntroText, SelfServiceController.notLoadedText, SelfServiceController.nothingLeftInCatalogueText,
+         InstallCatalogueSettings.label, InstallCatalogueSettings.detail, InstallCatalogueSettings.organisationListText]
     }
 }

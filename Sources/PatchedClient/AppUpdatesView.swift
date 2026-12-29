@@ -22,9 +22,13 @@ public struct AppUpdatesView: View {
     private let whatsNew: WhatsNewNotice?
     /// For the one-time "Turn On…" banner while the admin helper waits for approval. nil: never shown.
     private let adminHelper: AdminHelperController?
+    /// For the one-time "Moving from MacUpdater?" offer. nil: never shown.
+    private let macUpdaterImport: MacUpdaterImportController?
 
     public init(controller: AppUpdatesController, automaticUpdates: AutomaticUpdateSettings? = nil,
-                whatsNew: WhatsNewNotice? = nil, adminHelper: AdminHelperController? = nil) {
+                whatsNew: WhatsNewNotice? = nil, adminHelper: AdminHelperController? = nil,
+                macUpdaterImport: MacUpdaterImportController? = nil) {
+        self.macUpdaterImport = macUpdaterImport
         self.controller = controller
         self.automaticUpdates = automaticUpdates
         self.whatsNew = whatsNew
@@ -63,6 +67,7 @@ public struct AppUpdatesView: View {
             }
             if let whatsNew { WhatsNewNoticeView(notice: whatsNew) }
             if let adminHelper { AdminHelperBanner(controller: adminHelper) }
+            if let macUpdaterImport { MacUpdaterOfferBanner(importer: macUpdaterImport, updates: controller) }
             if let automaticUpdates { SelfUpdateOfferNote(settings: automaticUpdates) }
             if let failure = controller.ignoreEditFailure {
                 IgnoreEditFailureBanner(message: failure) { controller.dismissIgnoreEditFailure() }
@@ -121,10 +126,11 @@ public struct AppUpdatesView: View {
         } message: { pending in
             Text(verbatim: pending.message)
         }
-        .appStoreMoveAlert(controller)
+        .appStoreMoveSheet(controller)
         .sheet(isPresented: Binding(get: { controller.installerWait != nil }, set: { _ in })) {
             if let wait = controller.installerWait { InstallerWaitSheet(wait: wait) { controller.finishInstaller() } }
         }
+        .modifier(ReleaseNotesPresentation(presenter: controller.releaseNotes) { [opener = controller.urlOpener] in _ = opener.open($0) })
     }
 
     private var unreadableBanner: some View {
@@ -175,14 +181,12 @@ private struct AppUpdateRowView: View {
         HStack(alignment: .center, spacing: 12) {
             icon.accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(verbatim: row.name).font(.headline)
-                    Text(verbatim: row.versionChange).font(.callout).foregroundStyle(.secondary)
-                    if let badge = row.sourceBadge {
-                        Text(verbatim: badge).font(.caption).foregroundStyle(.secondary)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                            .accessibilityLabel(Text("Source \(badge)"))
+                // On one line where it fits; in a narrow window, or for a long name, the name has a line to itself.
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) { name.lineLimit(1); versionDetails }
+                    VStack(alignment: .leading, spacing: 3) {
+                        name.fixedSize(horizontal: false, vertical: true)
+                        HStack(alignment: .firstTextBaseline, spacing: 8) { versionDetails }
                     }
                 }
                 statusLine
@@ -194,6 +198,15 @@ private struct AppUpdateRowView: View {
                     Label { Text(verbatim: lane.text) } icon: { Image(systemName: "exclamationmark.shield") }
                         .font(.footnote).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if row.isSkipped, row.skippedSecurityFix {
+                    Label { Text(verbatim: AppUpdateRow.skippedSecurityText) } icon: { Image(systemName: "exclamationmark.shield") }
+                        .font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if row.isHeld, row.activity == .idle, let reason = row.hold?.reason {
+                    Text(verbatim: reason).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 }
                 if let note = row.recheckNote {
                     Text(verbatim: note).font(.footnote).foregroundStyle(.secondary)
@@ -222,8 +235,10 @@ private struct AppUpdateRowView: View {
             actions
             // The menu keeps its place while another update runs (Hide is then disabled, not removed), and rows
             // with no menu at all keep an invisible one, so every row's buttons line up.
-            if controller.offersHide(row) || row.rollbackVersion != nil || controller.appStoreMove(row) != nil || controller.appStoreReturn(row) != nil {
+            if controller.offersHide(row) || row.rollbackVersion != nil || controller.offersSkip(row) || row.isSkipped
+                || controller.appStoreMove(row) != nil || controller.appStoreReturn(row) != nil {
                 Menu {
+                    SkipVersionMenuItem(row: row, controller: controller)
                     if let backup = row.rollbackVersion {
                         Button(action: { controller.rollBack(id: row.id) }) { Text("Roll back to \(backup)") }
                             .disabled(!controller.canRollBack(row))
@@ -244,6 +259,24 @@ private struct AppUpdateRowView: View {
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
             .fill(highlighted ? BrandAccent.color.opacity(0.12) : Color.clear))
         .accessibilityElement(children: .contain)
+    }
+
+    private var name: some View { Text(verbatim: row.name).font(.headline) }
+
+    /// The versions, the source and What's New. The last two never wrap or shrink.
+    @ViewBuilder private var versionDetails: some View {
+        Text(verbatim: row.versionChange).font(.callout).foregroundStyle(.secondary)
+        if let badge = row.sourceBadge {
+            Text(verbatim: badge).font(.caption).foregroundStyle(.secondary).fixedSize()
+                .padding(.horizontal, 6).padding(.vertical, 1)
+                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                .accessibilityLabel(Text("Source \(badge)"))
+        }
+        if row.releaseNotes != nil {
+            Button("What's New") { controller.releaseNotes.show(row) }
+                .buttonStyle(.link).font(.callout).fixedSize()
+                .accessibilityLabel(Text("What's new in \(row.name) \(row.latestVersion ?? "")"))
+        }
     }
 
     private var icon: some View {
@@ -271,6 +304,15 @@ private struct AppUpdateRowView: View {
             }.font(.callout)
         case .rollingBack:
             HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Rolling back…") }.font(.callout)
+        case .moving:
+            HStack(spacing: 6) {
+                if let fraction = row.downloadFraction {
+                    ProgressView(value: fraction).frame(width: 120)
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                Text(verbatim: row.progressText ?? String(localized: "Moving…"))
+            }.font(.callout)
         case .idle:
             Text(verbatim: row.statusText).font(.callout)
                 .foregroundStyle(row.status == .updateAvailable || row.status == .appStoreUpdate ? BrandAccent.color : Color.secondary)
@@ -316,6 +358,22 @@ private struct AppUpdateRowView: View {
                     .accessibilityLabel(Text("Roll back \(row.name) to \(backup)"))
                     .help(Text("Puts version \(backup) of the app back. Its data is not rolled back, so anything the newer version changed stays changed."))
             }
+        }
+    }
+}
+
+/// Skip Version, or Stop Skipping, in a row's menu on Updates and Applications.
+struct SkipVersionMenuItem: View {
+    let row: AppUpdateRow
+    @ObservedObject var controller: AppUpdatesController
+
+    var body: some View {
+        if row.isSkipped {
+            Button("Stop Skipping \(row.latestVersion ?? "")") { controller.stopSkipping(id: row.id) }
+                .disabled(!controller.canChangeSkip(row))
+        } else if controller.offersSkip(row) {
+            Button("Skip Version \(row.latestVersion ?? "")") { controller.skipVersion(id: row.id) }
+                .disabled(!controller.canChangeSkip(row))
         }
     }
 }
