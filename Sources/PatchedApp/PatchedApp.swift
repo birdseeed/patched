@@ -203,6 +203,13 @@ private struct PatchedMenuContentOpeningSettings: View {
     func attached(to window: NSWindow) {
         self.window = window
         opening = false
+        // A window saved narrower than the minimum is widened to it as it opens, which can push it past the right-hand
+        // edge of the screen. Only a window at its minimum width is moved, once it has that width.
+        DispatchQueue.main.async { [weak window] in
+            guard let window, let screen = window.screen?.visibleFrame, window.frame.width <= window.minSize.width,
+                  window.frame.maxX > screen.maxX else { return }
+            window.setFrameOrigin(NSPoint(x: max(screen.minX, screen.maxX - window.frame.width), y: window.frame.minY))
+        }
     }
 
     // Called only by explicit menu or Dock reopen gestures. Coalesce same-turn scene requests;

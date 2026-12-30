@@ -13,8 +13,8 @@ import UpdateSources
     if app.activationPolicy() != .prohibited { _ = app.setActivationPolicy(.prohibited) }
     try expect(app.activationPolicy() == .prohibited && !app.isActive, "Setup capture must stay prohibited/inactive")
     let host = NSHostingView(rootView: NativeClientRootView(session: session)
-        .frame(width: 680, height: 520).environment(\.colorScheme, dark ? .dark : .light))
-    host.frame = NSRect(x: 0, y: 0, width: 680, height: 520)
+        .frame(width: NativeClientRootView.minimumWidth, height: 520).environment(\.colorScheme, dark ? .dark : .light))
+    host.frame = NSRect(x: 0, y: 0, width: NativeClientRootView.minimumWidth, height: 520)
     host.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
     let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.contentView = host

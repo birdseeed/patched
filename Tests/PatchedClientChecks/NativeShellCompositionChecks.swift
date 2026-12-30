@@ -86,9 +86,14 @@ import PatchedShell
         }
     }
     check("brand: blue accent on every window whatever the system accent; logo above the sidebar") {
-        let accent = NSColor(BrandAccent.color).usingColorSpace(.sRGB)
-        try expect(accent.map { abs($0.blueComponent - 0xEB / 255.0) < 0.01 && abs($0.redComponent - 0x25 / 255.0) < 0.01 } ?? false,
-                   "The app accent is not brand blue")
+        // Each appearance is asked for by name, so the result doesn't depend on whether this Mac is in light or dark mode.
+        for (name, red, green, blue) in [(NSAppearance.Name.aqua, 0x25, 0x63, 0xEB), (.darkAqua, 0x60, 0xA5, 0xFA)] {
+            var accent: NSColor?
+            NSAppearance(named: name)?.performAsCurrentDrawingAppearance { accent = NSColor(BrandAccent.color).usingColorSpace(.sRGB) }
+            let close = { (value: CGFloat, wanted: Int) in abs(value - CGFloat(wanted) / 255) < 0.01 }
+            try expect(accent.map { close($0.redComponent, red) && close($0.greenComponent, green) && close($0.blueComponent, blue) } ?? false,
+                       "The app accent is not brand blue in \(name.rawValue)")
+        }
         let app = code(try source("Sources/PatchedApp/PatchedApp.swift"))
         try expect(app.components(separatedBy: ".brandAccent()").count == 3, "Main and Settings windows do not both carry the app accent")
         let shell = code(try source("Sources/PatchedShell/ShellView.swift"))

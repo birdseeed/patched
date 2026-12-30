@@ -3,8 +3,9 @@ import Darwin
 import UpdateSources
 
 // Everything that runs `brew`. Patched never installs or removes Homebrew, never runs it as another account, never
-// asks for a password for it, and runs one command at a time. Two jobs: telling Homebrew about an app Patched has just
-// updated (below, and `UpdateInstaller.recordWithHomebrew`), and the optional list of command-line packages.
+// asks for a password for it, and runs one command at a time. Three jobs: telling Homebrew about an app Patched has just
+// updated (below, and `UpdateInstaller.recordWithHomebrew`) or uninstalled (AppUninstall.swift), and the optional list of
+// command-line packages.
 
 /// The two Homebrew switches, and an organisation's override of each.
 public enum HomebrewPreference: String, Sendable, CaseIterable {
@@ -134,6 +135,8 @@ public final class HomebrewService: @unchecked Sendable {
     }
 
     public func inventory() -> HomebrewInventory { HomebrewInventory.read(prefixes: prefixes) }
+    var isKeepingRecords: Bool { wantsRecords() }
+    func installation(at prefix: String) -> HomebrewInstallation.Search { HomebrewInstallation.find(prefix: prefix, uid: uid) }
 
     /// The first Homebrew this account may run, or why there is none.
     public func search() -> HomebrewInstallation.Search {
@@ -169,7 +172,7 @@ public final class HomebrewService: @unchecked Sendable {
         if let home { values["HOME"] = home }
         values["USER"] = NSUserName(); values["LOGNAME"] = NSUserName()
         for name in ["NO_AUTO_UPDATE", "NO_INSTALL_CLEANUP", "NO_ENV_HINTS", "NO_ANALYTICS", "NO_ASK", "NO_COLOR", "NO_EMOJI",
-                     "NO_UPDATE_REPORT_NEW"] { values["HOMEBREW_" + name] = "1" }
+                     "NO_UPDATE_REPORT_NEW", "NO_AUTOREMOVE"] { values["HOMEBREW_" + name] = "1" }
         let own = ProcessInfo.processInfo.environment
         for name in ["http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTPS_PROXY", "ALL_PROXY", "TMPDIR"] {
             if let value = own[name] { values[name] = value }

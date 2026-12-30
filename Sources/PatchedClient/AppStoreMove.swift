@@ -237,8 +237,7 @@ struct AppStoreMoveNote: View {
                 Button("Show Them", action: show).borderedButton(prominent: true)
             }
         }
-        .bannerInsetsAlignedWithRowButtons()
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BrandAccent.color.opacity(0.08)))
+        .bannerPanel(BrandAccent.color.opacity(0.08), verticalPadding: 6)
     }
 }
 

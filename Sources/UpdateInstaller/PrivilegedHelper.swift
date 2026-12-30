@@ -21,6 +21,8 @@ import UpdateSources
 //   exact version it replaced itself, once an administrator has approved that (HelperRollback.swift).
 // - A new app is installed only from its developer's package, only when Patched's signed install catalogue names it, and
 //   once an administrator has approved that (PackageFirstInstall.swift).
+// - To uninstall an app it only gives it to the person, once an administrator has approved that. It deletes nothing
+//   (AppUninstall.swift).
 
 /// Names shared by the app, the CLI and the helper.
 public enum PrivilegedHelperIdentity {
@@ -33,8 +35,8 @@ public enum PrivilegedHelperIdentity {
     /// Patched's app and its command line tool: the only clients.
     public static let clientIdentifiers = ["im.patched.app", "im.patched.cli"]
     /// Bumped when the XPC interface changes; a mismatch is "helper unavailable", never a guess.
-    /// 0.7.0 ships 2, without the roll back request, so later versions start at 3.
-    public static let protocolVersion = 3
+    /// 0.7.0 ships 2, without the roll back request. 0.7.1 ships 3, without the uninstall request.
+    public static let protocolVersion = 4
 
     /// Developer ID Application leaf and Developer ID intermediate (Apple's OIDs), so a Mac App Store or Apple
     /// Development certificate from the same team never matches.
@@ -92,6 +94,9 @@ public enum PrivilegedHelperIdentity {
     func replaceAppStoreApplication(at target: String, withStagedBundleAt staged: String, reply: @escaping @Sendable (String?) -> Void)
     /// Undoes the replacement above, straight after it, when the new app failed Patched's checks.
     func restoreAppStoreApplication(at target: String, toBundleAt staged: String, reply: @escaping @Sendable (String?) -> Void)
+    /// Puts the caller's own copy of the app at `target` in its place, which they then move to their Bin
+    /// (AppUninstall.swift). `grant` is as for a roll back.
+    func releaseApplication(at target: String, bundleID: String, grant: Data, reply: @escaping @Sendable (String?) -> Void)
 }
 
 /// Rules the helper applies to the paths in a request. Pure, so checks run them without root.
@@ -195,6 +200,7 @@ public enum HelperPolicy {
         case "busy": return .busy(text)
         case "admin_denied": return .adminDenied(text)
         case "rollback_not_recorded": return .rollbackNotRecorded(text)
+        case "unresolved": return .unresolved(text)
         case "app_store_swap_not_offered": return .appStoreSwap(.notOffered, text)
         case "app_store_swap_older": return .appStoreSwap(.older, text)
         default: return fallback(text)
@@ -298,6 +304,7 @@ public protocol PrivilegedHelperServing: Sendable {
     func installCatalogueApp(_ bundleID: String, fromPackageAt package: String, list: SignedInstallCatalogue, grant: Data) async throws
     func replaceAppStoreApplication(at target: String, withStagedBundleAt staged: String) async throws
     func restoreAppStoreApplication(at target: String, toBundleAt staged: String) async throws
+    func releaseApplication(at target: String, bundleID: String, grant: Data) async throws
 }
 
 public final class XPCPrivilegedHelper: PrivilegedHelperServing, @unchecked Sendable {
@@ -369,6 +376,13 @@ public final class XPCPrivilegedHelper: PrivilegedHelperServing, @unchecked Send
             proxy.restoreAppStoreApplication(at: target, toBundleAt: staged, reply: done)
         }
         if let reply { throw HelperPolicy.refusal(fromReply: reply) { .privilegedReplaceFailed($0) } }
+    }
+
+    public func releaseApplication(at target: String, bundleID: String, grant: Data) async throws {
+        let reply = try await call(timeout: 10 * 60) { proxy, done in
+            proxy.releaseApplication(at: target, bundleID: bundleID, grant: grant, reply: done)
+        }
+        if let reply { throw HelperPolicy.uninstallRefusal(fromReply: reply) }
     }
 
     /// One connection per request: checks the helper's signature, its protocol version, then sends the request.

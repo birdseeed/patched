@@ -143,6 +143,13 @@ final class FakeInstaller: AppUpdateInstalling, @unchecked Sendable {
         recorder.note("move \((path as NSString).lastPathComponent) quit=\(quitIfRunning)")
         return try await moveHandler(swap, path)
     }
+    var uninstallHandler: @Sendable (String) async throws -> AppUninstallReport = { _ in AppUninstallReport() }
+    func uninstall(appAt path: String, quitIfRunning: Bool) async throws -> AppUninstallReport {
+        recorder.note("uninstall \((path as NSString).lastPathComponent) quit=\(quitIfRunning)")
+        let report = try await uninstallHandler(path)
+        world?[path] = nil
+        return report
+    }
     var adminHandler: (@Sendable (AppCheckOutcome, AdminInteraction) async throws -> AppUpdateReport)?
     func update(_ outcome: AppCheckOutcome, quitIfRunning: Bool, admin: AdminInteraction?) async throws -> AppUpdateReport {
         guard let admin else { return try await update(outcome, quitIfRunning: quitIfRunning) }
@@ -246,7 +253,7 @@ check("rows: an unsigned offer for an app that pins SUPublicEDKey is not install
     await runCheck(controller)
     guard let row = controller.rows.first else { throw CheckFailure(description: "no row") }
     try expect(row.status == .notInstallable, "status \(row.status)")
-    try expect(row.kindNote == "Unsigned", "kindNote \(String(describing: row.kindNote))")
+    try expect(row.kindNote == "No valid signature", "kindNote \(String(describing: row.kindNote))")
     try expect(row.statusText == "Update found, but this app only accepts updates signed by its developer, and this source isn't. Update it from the app itself.", "statusText \(row.statusText)")
     try expect(!controller.canUpdate(row), "no Update button for an unsigned offer")
 }
@@ -872,8 +879,10 @@ registerEnforcedUpdateChecks()
 registerUpdateAllEntryChecks()
 registerAppStoreChecks()
 registerAppStoreMoveChecks()
+registerUninstallScreenChecks()
 registerMenuAndManualAdminChecks()
 registerAppsListChecks()
+registerRightEdgeChecks()
 registerNoSourceActionChecks()
 registerMissingAppReportChecks()
 registerUpdateSourceChecks()

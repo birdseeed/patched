@@ -49,8 +49,6 @@ public struct AppUpdatesView: View {
                 button("Update All", column: UpdatesButtonColumn.leading, enabled: controller.canUpdateAll, prominent: false) { controller.updateAll() }
                 button(controller.phase == .checking ? "Checking…" : (controller.hasChecked ? "Check Again" : "Check for Updates"),
                        column: UpdatesButtonColumn.trailing, enabled: controller.canCheck, prominent: true) { controller.check() }
-                // Leaves room for the rows' "…" menu, so these buttons line up with the rows' own buttons.
-                MoreActionsMenuSpacer().padding(.leading, 12 - 8)
             }
             if let notice = controller.notice {
                 Text(verbatim: notice).font(.callout).foregroundStyle(.secondary)
@@ -62,8 +60,7 @@ public struct AppUpdatesView: View {
             }
             if let own = controller.selfUpdate {
                 controller.selfUpdateLine(own)
-                    .bannerInsetsAlignedWithRowButtons()
-                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BrandAccent.color.opacity(0.12)))
+                    .bannerPanel(BrandAccent.color.opacity(0.12), verticalPadding: 6)
             }
             if let whatsNew { WhatsNewNoticeView(notice: whatsNew) }
             if let adminHelper { AdminHelperBanner(controller: adminHelper) }
@@ -146,8 +143,7 @@ public struct AppUpdatesView: View {
             Spacer(minLength: 8)
             button("Recover", enabled: !controller.isWorking && controller.phase == .idle, prominent: true) { controller.recover() }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.red.opacity(0.16)))
+        .bannerPanel(Color.red.opacity(0.16))
     }
 
     private var recoverBanner: some View {
@@ -158,8 +154,7 @@ public struct AppUpdatesView: View {
             Spacer(minLength: 8)
             button("Recover", enabled: !controller.isWorking && controller.phase == .idle, prominent: true) { controller.recover() }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.orange.opacity(0.18)))
+        .bannerPanel(Color.orange.opacity(0.18))
     }
 
     private func button(_ title: LocalizedStringKey, column: [LocalizedStringKey]? = nil, enabled: Bool, prominent: Bool,
@@ -247,17 +242,17 @@ private struct AppUpdateRowView: View {
                     if controller.offersHide(row) {
                         Button("Hide") { controller.ignore(id: row.id) }.disabled(!controller.canIgnore(row))
                     }
-                } label: { Image(systemName: "ellipsis.circle").accessibilityLabel(Text("More actions for \(row.name)")) }
+                } label: { MoreActionsIcon().accessibilityLabel(Text("More actions for \(row.name)")) }
                     .moreActionsMenuStyle()
             } else {
-                Menu {} label: { Image(systemName: "ellipsis.circle") }
+                Menu {} label: { MoreActionsIcon() }
                     .moreActionsMenuStyle()
                     .hidden().disabled(true).accessibilityHidden(true)
             }
         }
         .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(highlighted ? BrandAccent.color.opacity(0.12) : Color.clear))
+            .fill(highlighted ? BrandAccent.color.opacity(0.12) : Color.clear).padding(.horizontal, -10))
         .accessibilityElement(children: .contain)
     }
 
@@ -313,6 +308,8 @@ private struct AppUpdateRowView: View {
                 }
                 Text(verbatim: row.progressText ?? String(localized: "Moving…"))
             }.font(.callout)
+        case .uninstalling:
+            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Uninstalling…") }.font(.callout)
         case .idle:
             Text(verbatim: row.statusText).font(.callout)
                 .foregroundStyle(row.status == .updateAvailable || row.status == .appStoreUpdate ? BrandAccent.color : Color.secondary)
@@ -426,12 +423,12 @@ private struct MacOSUpdateRowView: View {
             Menu {
                 Button(action: { controller.hideMacOSUpdate() }) { Text("Not Now") }
                     .accessibilityLabel(Text("Hide the macOS update until the next version"))
-            } label: { Image(systemName: "ellipsis.circle").accessibilityLabel(Text("More actions for macOS")) }
+            } label: { MoreActionsIcon().accessibilityLabel(Text("More actions for macOS")) }
                 .moreActionsMenuStyle()
         }
         .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(highlighted ? BrandAccent.color.opacity(0.12) : Color.clear))
+            .fill(highlighted ? BrandAccent.color.opacity(0.12) : Color.clear).padding(.horizontal, -10))
         .accessibilityElement(children: .contain)
     }
 }
@@ -473,8 +470,7 @@ struct IgnoreEditFailureBanner: View {
             Button(action: dismiss) { Text("Dismiss") }
                 .buttonStyle(.bordered)
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.orange.opacity(0.16)))
+        .bannerPanel(Color.orange.opacity(0.16))
     }
 }
 
@@ -493,8 +489,7 @@ struct CatalogueErrorBanner: View {
                 .buttonStyle(.bordered)
                 .disabled(!retryEnabled)
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.red.opacity(0.16)))
+        .bannerPanel(Color.red.opacity(0.16))
     }
 }
 
@@ -554,8 +549,7 @@ private struct UpdateQuestionCommand: View {
                 Button(action: { notice.openNotes() }) { ColumnButtonLabel(Text("What's New"), column: UpdatesButtonColumn.trailing) }
                     .borderedButton(prominent: false)
             }
-            .bannerInsetsAlignedWithRowButtons()
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BrandAccent.color.opacity(0.08)))
+            .bannerPanel(BrandAccent.color.opacity(0.08), verticalPadding: 6)
         }
     }
 }
@@ -579,8 +573,7 @@ private struct UpdateQuestionCommand: View {
                 }
                     .borderedButton(prominent: false)
             }
-            .bannerInsetsAlignedWithRowButtons()
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(BrandAccent.color.opacity(0.08)))
+            .bannerPanel(BrandAccent.color.opacity(0.08), verticalPadding: 6)
             .onAppear { settings.selfUpdateNoteShown() }
         }
     }
@@ -594,7 +587,8 @@ enum UpdatesButtonColumn {
     static var trailing: [LocalizedStringKey] { ["Check for Updates", "Check Again", "Checking…", "What's New", "Turn On", "Export CSV…"] }
 }
 
-/// A button title sized to the widest of `column`: the others are laid out invisibly behind it.
+/// A button title sized to the widest of `column`: the others are laid out invisibly behind it. It never shrinks, so two
+/// buttons of one column are exactly as wide as each other however full their rows are.
 struct ColumnButtonLabel: View {
     let title: Text
     let column: [LocalizedStringKey]
@@ -607,5 +601,6 @@ struct ColumnButtonLabel: View {
             }
             title
         }
+        .fixedSize()
     }
 }

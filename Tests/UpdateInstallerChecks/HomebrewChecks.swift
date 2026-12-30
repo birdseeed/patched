@@ -17,11 +17,12 @@ case "$1" in
   outdated) cat "$root/outdated" ;;
   --cache) cat "$root/cachepath" ;;
   fetch) test ! -f "$root/fetch-fails" ;;
+  uninstall) test -f "$root/uninstall-fails" || rm -rf "$root/Caskroom/example" ;;
   upgrade) if test -f "$root/upgrade.sh"; then . "$root/upgrade.sh"; fi ;;
 esac
 """
 
-private final class FakeBrew {
+final class FakeBrew {
     let prefix: String, home: String, target: String
     init(_ world: World, autoUpdates: Bool = true, version: String = "7.0.22", cask: String = "2.0", sha: String? = nil,
          artifacts: String = #"[{"app":["Example.app"],"target":"/Applications/Example.app"},{"zap":[{"trash":"~/x"}]}]"#, pinned: Bool = false, recorded: String = "1.0",
@@ -53,7 +54,7 @@ private final class FakeBrew {
     }
 }
 
-private func brewInstaller(_ world: World, _ service: HomebrewService?, running: FakeRunningApps = FakeRunningApps()) -> UpdateInstaller {
+func brewInstaller(_ world: World, _ service: HomebrewService?, running: FakeRunningApps = FakeRunningApps()) -> UpdateInstaller {
     UpdateInstaller(locations: world.box.locations, downloader: world.downloader, verifier: FakeVerifier(), runningApps: running,
                     teamIDReader: fakeTeamReader, quitTimeout: 1, homebrew: service)
 }

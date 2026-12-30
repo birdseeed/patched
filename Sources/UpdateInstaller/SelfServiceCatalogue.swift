@@ -204,20 +204,20 @@ public enum SelfServiceCatalogue: Sendable, Equatable {
 
         guard case .some(let rawName) = string("Name") else { return fail(String(localized: "This entry has no Name.")) }
         guard let rawName, let name = cleanText(rawName, limit: SelfServiceLimits.nameBytes) else {
-            return fail(String(localized: "The Name must be text of 1 to \(SelfServiceLimits.nameBytes) characters, on one line."))
+            return fail(String(localized: "The Name must be text of 1 to \(SelfServiceLimits.nameBytes) UTF-8 bytes, on one line."))
         }
 
         var description: String?
         if case .some(let raw) = string("Description") {
             guard let raw, let text = cleanText(raw, limit: SelfServiceLimits.descriptionBytes) else {
-                return fail(String(localized: "The Description must be text of at most \(SelfServiceLimits.descriptionBytes) characters, on one line."))
+                return fail(String(localized: "The Description must be text of at most \(SelfServiceLimits.descriptionBytes) UTF-8 bytes, on one line."))
             }
             description = text
         }
         var category: String?
         if case .some(let raw) = string("Category") {
             guard let raw, let text = cleanText(raw, limit: SelfServiceLimits.categoryBytes) else {
-                return fail(String(localized: "The Category must be text of at most \(SelfServiceLimits.categoryBytes) characters, on one line."))
+                return fail(String(localized: "The Category must be text of at most \(SelfServiceLimits.categoryBytes) UTF-8 bytes, on one line."))
             }
             category = text
         }

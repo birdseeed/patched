@@ -548,6 +548,13 @@ private struct NoIndex: CaskIndexProviding { func index() async -> Result<CaskIn
         NativeClientMenuView(session: session, openWindow: {}, confirmSelfUpdate: { asked.append($0); return false }).perform(.updatePatched)
         try expect(asked == ["Update Patched to 0.2.0? Patched will quit and reopen."] && c.selfInstall == .idle,
                    "menu alert: \(asked) \(c.selfInstall)")
+        // The alert's title is the question; the rest goes below it, in English and in Chinese.
+        for (question, title, detail) in [("Update Patched to 0.2.0? Patched will quit and reopen.", "Update Patched to 0.2.0?", "Patched will quit and reopen."),
+                                          ("要将 Patched 更新到 0.2.0 吗？Patched 将退出并重新打开。", "要将 Patched 更新到 0.2.0 吗？", "Patched 将退出并重新打开。"),
+                                          ("No question", "No question", "")] {
+            let parts = NativeClientMenuView.alertParts(question)
+            try expect(parts.title == title && parts.detail == detail, "alert parts: \(parts)")
+        }
         c.requestSelfUpdate()
         try expect(c.selfInstall == .confirming(version: "0.2.0"), "state: \(c.selfInstall)")
         try expect(c.selfInstall.text == "Update Patched to 0.2.0? Patched will quit and reopen.", "words: \(c.selfInstall.text ?? "")")

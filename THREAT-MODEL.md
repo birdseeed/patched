@@ -772,8 +772,8 @@ code. A scheduled run that found nothing, or had to wait, is recorded too. `patc
 
 ## Homebrew
 
-Patched reads Homebrew's Caskroom to learn which apps it installed, and runs `brew` for two jobs: correcting
-Homebrew's record after an update, and the optional list of command-line packages.
+Patched reads Homebrew's Caskroom to learn which apps it installed, and runs `brew` for three jobs: correcting
+Homebrew's record after an update, dropping it after an uninstall, and the optional list of command-line packages.
 
 - **Which `brew`.** Only `/opt/homebrew/bin/brew` or `/usr/local/bin/brew`, by fixed path and never from `PATH`. It must
   resolve to a file inside that prefix that the current user owns and that is not writable by everyone. Never as root.
@@ -793,6 +793,10 @@ Homebrew's record after an update, and the optional list of command-line package
 - **If it is cut short** (power loss, force quit) while Homebrew is replacing the app, the verified copy stays in
   `.patched-homebrew-*` in the same folder and the previous version is in Patched's backups. Copies older than a day are
   removed by the next such update. `patched recover` doesn't know about them.
+- **After an uninstall.** Once the app is in the Bin, `brew uninstall --cask --force` drops Homebrew's record of it, because
+  `brew upgrade` could otherwise install it again. It runs only when the app is gone from its place, the cask holds no other
+  app, and its recorded steps are links, completions and quit rules. For anything else, including a cask that would run a
+  script or delete files, Patched runs nothing and shows the command.
 - **Command-line packages** have no developer signature for Patched to check. Homebrew checks each download against the
   digest in its own list, and that is the only check. So the list is off by default, says this on the screen, runs only
   on a click, and is never part of Update All for apps, automatic updates or notifications.
@@ -854,7 +858,8 @@ and checks the protocol version first.
 `staged`, install the package at `package` for the app at `target`, or put the version at `staged`
 back at `target`. Only the last carries anything more, an administrator's approval (see "Rolling
 back through the helper"). Moving an app from the App Store has two requests of its own, with their own
-rules (see "Moving an app from the App Store"), and so has installing a new app (see "New apps from a package"). The helper
+rules (see "Moving an app from the App Store"), and so have installing a new app (see "New apps from a package") and
+uninstalling one (see "Uninstalling an app"). The helper
 believes neither path:
 - `target` must be written plainly as `/Applications/Name.app` or `/Applications/Folder/Name.app`
   (no `//`, `.`, `..`, hidden components or nested apps), contain no symlink, carry no immutable
@@ -1012,6 +1017,38 @@ its own identifier and version but never mentions the app's bundle ID, so the ru
 
 What this adds for a compromised user account: a genuine, notarised, not older package by the developer that signed the
 installed app, only where our signed list names that package.
+
+**Uninstalling an app.** Added 29 December 2026 (`AppUninstall.swift`). **Uninstall…** on an app's row in Applications, or in
+the Catalogue on an app installed just now, moves that app to the Bin.
+1. **One app, one person, one question.** Only that button and its menu item start it. Update All, automatic updates,
+   notifications and the command line cannot. An open app is quit only if the question said so. Patched itself, macOS's own
+   apps and an app the organisation has a policy for are refused.
+2. **Nothing is deleted.** The app goes to the person's Bin and can be dragged back until that is emptied. Its settings,
+   documents, and anything it installed elsewhere (a background helper, say) stay, and the question says so. The app's
+   signature is not required to be valid, because a damaged or unsigned app must be removable too. It must be a real app
+   folder reached through no link, and still the same folder just before it moves.
+3. **An app owned by the system or another account** needs the helper and an administrator's password each time, by the same
+   grant as a roll back, which the helper checks with macOS before it looks at anything else. The helper puts nothing in
+   the Bin: it puts the caller's own copy of the app in the app's place, and the caller's own Patched then moves that. It
+   does so only for an app directly in `/Applications` or one folder down, with the bundle ID that was asked for, and only
+   when the caller may already take things out of that folder. So a standard user can't come to own an app that other
+   accounts open.
+4. **The original is never changed, only replaced by a checked copy.** macOS's App Management protection refuses a change of
+   owner on an installed app, even to root, so the helper copies the app into its root-only folder (a clone, which takes no
+   space, where the volume can; otherwise only with room for it) and gives away the copy, without set-user-ID and
+   set-group-ID bits. It refuses an app with a file that also has a name outside it (whose contents the copy would give
+   away), a pipe, device or socket, a locked file, or anything on another volume. The copy must have the same bundle ID,
+   version and signature hash, and the same files by name, kind and size (not by content). One atomic swap, the one updates use, then puts it
+   in place, and the helper deletes the original. If anything fails before the swap, the original is still there and only the
+   copy goes. If the helper is killed, a complete app is in place either way, and a spare may be left in the helper's folder. Someone
+   who already owns the app, or can change `/Applications`, could still race the copy; the copy goes only to a person whose
+   administrator approved it, and the swap refuses if the app's folder is no longer the one that was checked.
+5. **iPhone and iPad apps** from the App Store have no `Contents` folder. For uninstalling only, their bundle ID is read from
+   the one real app in their `Wrapper` folder. Updates still leave them to the App Store.
+
+If the move to the Bin fails after the swap, the app is still installed, but belongs to the person, and Patched says it is
+still installed. What this adds for a compromised user account: nothing without an administrator's password. An
+administrator's account can already drag its own apps to the Bin.
 
 **Not done by the helper.** Rollbacks of installer packages, Patched's own self-update, updates of App
 Store apps, any other fresh install, Homebrew, and anything outside /Applications.

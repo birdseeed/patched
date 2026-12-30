@@ -33,6 +33,7 @@ private final class Fixture: @unchecked Sendable {
         set { lock.withLock { _catalogue = newValue } }
     }
     func add(_ app: InstalledApp, team: String?) { lock.withLock { _apps.append(app); _teams[app.path] = team } }
+    func removeAll() { lock.withLock { _apps = [] } }
     var apps: [InstalledApp] { lock.withLock { _apps } }
     func team(_ path: String) -> String? { lock.withLock { _teams[path] } }
 }
@@ -227,6 +228,31 @@ private func publicList(_ names: [String], packages: Set<String> = []) throws ->
         try expect(row.result?.kind == .success && row.result?.text == "Alpha: installed 2.0 (200) in /Users/test/Applications", "\(String(describing: row.result))")
         try expect(updates.hasChecked, "Updates was not checked again after the install")
         try expect(!controller.canInstall(row), "install offered again")
+    }
+    check("self service: an app installed just now can be uninstalled from its row, and is then offered again") {
+        let fixture = Fixture([entryDictionary("Alpha", bundle: "com.example.alpha")])
+        let service = FakeSelfService(), installer = FakeInstaller()
+        // Updates lists the app once it is there, as its check after the install does.
+        let updates = makeController(outcomes: [outcome(app("Alpha"), .upToDate)], installer: installer)
+        let (controller, _) = rig(fixture, installer: service, updates: updates)
+        await controller.reload()
+        let id = controller.rows[0].id
+        service.handler = { _, _ in
+            fixture.add(app("Alpha"), team: teamA)
+            return FreshInstallReport(appName: "Alpha.app", bundleID: "com.example.alpha", path: "/Fake/Alpha.app", version: "1.0", folder: "/Fake")
+        }
+        try expect(controller.uninstallableApp(for: controller.rows[0]) == nil, "offered before it is installed")
+        controller.install(id: id)
+        await controller.waitUntilIdle()
+        let installed = try controller.uninstallableApp(for: try controller.row(id: id).unwrap()).unwrap()
+        updates.askToUninstall(id: installed.id)
+        let prompt = try updates.uninstallPrompt.unwrap()
+        fixture.removeAll()
+        updates.confirmUninstall(prompt)
+        await controller.waitUntilIdle()
+        let row = try controller.row(id: id).unwrap()
+        try expect(row.state == .available && row.installedPath == nil && row.result == nil && controller.canInstall(row), "\(row)")
+        try expect(controller.uninstallableApp(for: row) == nil, "still offered")
     }
 
     check("self service: refused while anything else runs, and while it installs nothing else can start") {

@@ -165,8 +165,7 @@ struct MacUpdaterOfferBanner: View {
                 Button("Not Now") { importer.dismissOffer() }
                 Button("Review…") { importer.open(in: .updates) }.disabled(!importer.canOpen)
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor.opacity(0.08)))
+            .bannerPanel(Color.accentColor.opacity(0.08), verticalPadding: 12)
             .macUpdaterImportSheet(importer, host: .updates)
         }
     }

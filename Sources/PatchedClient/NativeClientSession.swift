@@ -197,6 +197,8 @@ public struct NativeClientRootView: View {
     @ObservedObject private var firstRun: NativeFirstRunController
     /// The stacked Help & Support links' shared width, which the donation button takes too. 0: not stacked.
     @State private var stackedLinksWidth: CGFloat = 0
+    /// Beside the widest sidebar (280), this leaves the lists room for a row with every button.
+    @_spi(Testing) public static let minimumWidth: CGFloat = 820
 
     public init(session: NativeClientSession) {
         self.session = session
@@ -211,7 +213,7 @@ public struct NativeClientRootView: View {
                 shell
             }
         }
-        .frame(minWidth: 680, minHeight: 520)
+        .frame(minWidth: Self.minimumWidth, minHeight: 520)
         .reloadsSelfServiceWhenShown(session)
     }
 
@@ -220,7 +222,7 @@ public struct NativeClientRootView: View {
             ShellView(navigation: session.navigation, openSettings: openSettings, version: NativeClientSession.appVersion,
                 destinationContent: { destination in AnyView(destinationView(destination)) })
         }
-            .frame(minWidth: 680, minHeight: 520)
+            .frame(minWidth: Self.minimumWidth, minHeight: 520)
     }
 
     @ViewBuilder private func destinationView(_ destination: ShellDestination) -> some View {

@@ -189,6 +189,11 @@ public final class HelperService: @unchecked Sendable {
     func swapIntoPlace(_ target: String, from work: String, replacing identity: FileSafety.Identity, check: () throws -> Void) throws {
         let parent = try Self.openApplicationsFolder(containing: target)
         defer { close(parent) }
+        try Self.swap(target, in: parent, from: work, replacing: identity, check: check)
+    }
+
+    /// `parent` is the open folder that holds `target`.
+    static func swap(_ target: String, in parent: Int32, from work: String, replacing identity: FileSafety.Identity, check: () throws -> Void) throws {
         let workFolder = open(work, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
         guard workFolder >= 0 else { throw InstallRefusal.io("cannot open \(work)") }
         defer { close(workFolder) }
@@ -196,7 +201,7 @@ public final class HelperService: @unchecked Sendable {
         var now = stat()
         guard fstatat(parent, name, &now, AT_SYMLINK_NOFOLLOW) == 0, FileSafety.isDirectory(now),
               FileSafety.Identity(device: UInt64(now.st_dev), inode: UInt64(now.st_ino)) == identity else {
-            throw InstallRefusal.io("\(target) changed while the update was being checked")
+            throw InstallRefusal.io("\(target) changed while it was being checked")
         }
         guard renameatx_np(workFolder, name, parent, name, UInt32(RENAME_SWAP)) == 0 else {
             throw InstallRefusal.swapFailed("renameatx_np: \(String(cString: strerror(errno)))")

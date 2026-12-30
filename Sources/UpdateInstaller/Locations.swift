@@ -84,8 +84,25 @@ public struct BundleFacts: Sendable, Equatable {
         self.sparklePublicEDKey = sparklePublicEDKey
     }
 
-    public static func read(bundleAt path: String) throws -> BundleFacts {
-        let plistPath = path + "/Contents/Info.plist"
+    public static func read(bundleAt path: String) throws -> BundleFacts { try read(plistAt: path + "/Contents/Info.plist") }
+
+    /// For uninstalling only: also reads an iPhone or iPad app from the App Store, which has no `Contents`, through the
+    /// app in its `Wrapper` folder. Updates never touch those apps, so everything else uses `read(bundleAt:)`.
+    static func readToUninstall(bundleAt path: String) throws -> BundleFacts {
+        try wrappedApp(in: path).map { try read(plistAt: $0 + "/Info.plist") } ?? read(bundleAt: path)
+    }
+
+    /// The one real app folder in `Wrapper`, itself a real folder, of an app without `Contents`.
+    static func wrappedApp(in path: String) -> String? {
+        let wrapper = path + "/Wrapper"
+        guard FileSafety.pathState(path + "/Contents") == .absent, FileSafety.directoryIdentity(wrapper) != nil,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: wrapper) else { return nil }
+        let apps = names.filter { $0.lowercased().hasSuffix(".app") }
+        guard apps.count == 1, FileSafety.directoryIdentity(wrapper + "/" + apps[0]) != nil else { return nil }
+        return wrapper + "/" + apps[0]
+    }
+
+    private static func read(plistAt plistPath: String) throws -> BundleFacts {
         guard let data = FileSafety.readSmallFile(plistPath, limit: 2 * 1024 * 1024) else {
             throw InstallRefusal.unsafePath("\(plistPath) is missing, not a regular file, or too large")
         }

@@ -30,6 +30,8 @@ public enum InstallRefusal: Error, Sendable, Equatable {
     case unpackFailed(String)
     /// Unpacking would use (or did use) more disk than the budget allows.
     case unpackTooLarge(String)
+    /// Uninstalling: no room for the copy the admin helper makes of an app owned by the system.
+    case notEnoughSpace(String)
     /// The transaction stopped in a state it could not prove good; nothing was deleted. Run `recover`.
     case unresolved(String)
     /// Temporary files or a disk image could not be removed; `recover` will retry.
@@ -125,6 +127,7 @@ public enum InstallRefusal: Error, Sendable, Equatable {
         case .edSignatureInvalid: return "ed_signature_invalid"
         case .unpackFailed: return "unpack_failed"
         case .unpackTooLarge: return "unpack_too_large"
+        case .notEnoughSpace: return "not_enough_space"
         case .unresolved: return "unresolved"
         case .cleanupIncomplete: return "cleanup_incomplete"
         case .bundleNotFound: return "bundle_not_found"
@@ -188,6 +191,7 @@ public enum InstallRefusal: Error, Sendable, Equatable {
         case .edSignatureInvalid(let d): return "Sparkle EdDSA signature is not valid: \(d)"
         case .unpackFailed(let d): return "could not unpack the download: \(d)"
         case .unpackTooLarge(let d): return "unpacking needs too much disk space: \(d)"
+        case .notEnoughSpace(let d): return "not enough free space: \(d)"
         case .cleanupIncomplete(let d): return "could not remove temporary files, run `patched recover` to retry: \(d)"
         case .unresolved(let d): return "stopped without a verified result; the app was left stopped and nothing was deleted, run `patched recover`: \(d)"
         case .bundleNotFound(let d): return "no matching app in the download: \(d)"

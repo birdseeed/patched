@@ -145,7 +145,7 @@ public struct SelfServiceRow: Identifiable, Equatable, Sendable {
 
     public static let notManagedText = String(localized: "Your organisation hasn't set up Self Service on this Mac.")
 
-    private let updates: AppUpdatesController
+    let updates: AppUpdatesController
     private let readCatalogue: @Sendable () -> SelfServiceCatalogue
     private let scanApps: AppUpdateScan
     private let teamID: TeamIDReader
@@ -166,6 +166,7 @@ public struct SelfServiceRow: Identifiable, Equatable, Sendable {
         self.updates = updates; readCatalogue = catalogue; scanApps = scan; self.teamID = teamID; self.installer = installer
         // The busy state lives in the Updates controller; a view bound to this one should hear about it too.
         forward = updates.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
+        updates.didUninstall = { [weak self] in self?.uninstalled($0) }
     }
 
     /// The real app: the managed catalogue, /Applications and ~/Applications, and the Updates controller's state folders.
@@ -341,6 +342,22 @@ public struct SelfServiceRow: Identifiable, Equatable, Sendable {
             return app.name.caseInsensitiveCompare(entry.name) == .orderedSame || file.caseInsensitiveCompare(entry.name) == .orderedSame
         }
         return apps.first { named($0) && teamID($0.path) == entry.teamID }?.path
+    }
+
+    // MARK: Uninstalling
+
+    /// The app behind a row that was installed just now, once Updates has found it: its Uninstall… button.
+    public func uninstallableApp(for row: SelfServiceRow) -> AppUpdateRow? {
+        guard row.state == .done, let path = row.installedPath, let app = updates.row(id: path), updates.offersUninstall(app) else { return nil }
+        return app
+    }
+
+    /// The app at `path` is in the Bin: it can be installed again.
+    private func uninstalled(_ path: String) {
+        for id in rows.filter({ $0.installedPath == path }).map(\.id) {
+            mutate(id) { $0.state = .available; $0.installedPath = nil; $0.result = nil }
+        }
+        reloadTask = Task { [weak self] in await self?.reload() }
     }
 
     // MARK: Install and cancel

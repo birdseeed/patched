@@ -220,11 +220,19 @@ public struct WorkspaceRunningApps: RunningAppControlling {
     public init() {}
 
     private func matching(_ bundleID: String, _ path: String) -> [NSRunningApplication] {
-        let wanted = FileSafety.realPath(path) ?? path
-        return NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { app in
+        NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { app in
             guard let url = app.bundleURL else { return false }
-            return (FileSafety.realPath(url.path) ?? url.standardizedFileURL.path) == wanted
+            return Self.isInstance(runningAt: url.standardizedFileURL.path, ofAppAt: path)
         }
+    }
+
+    /// Whether an app with the right bundle ID, running from `running`, is the one installed at `path`. macOS may run an
+    /// iPhone or iPad app from its inner bundle, or from a temporary place of its own that ends the same way.
+    @_spi(Testing) public static func isInstance(runningAt running: String, ofAppAt path: String) -> Bool {
+        let wanted = FileSafety.realPath(path) ?? path, actual = FileSafety.realPath(running) ?? running
+        if actual == wanted { return true }
+        guard let inner = BundleFacts.wrappedApp(in: wanted) else { return false }
+        return actual == inner || actual.hasPrefix("/private/var/folders/") && actual.hasSuffix("/Wrapper/" + (inner as NSString).lastPathComponent)
     }
 
     public func runningInstances(bundleID: String, path: String) -> [pid_t] {

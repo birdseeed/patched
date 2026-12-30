@@ -117,8 +117,7 @@ public struct HomebrewPackagesView: View {
                     Text(verbatim: problem).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     Spacer(minLength: 8)
                 }
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.red.opacity(0.16)))
+                .bannerPanel(Color.red.opacity(0.16))
             }
             Divider()
             if controller.packages.isEmpty {

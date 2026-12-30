@@ -56,7 +56,20 @@ After section 2, on the app the helper just updated:
    changes.
 4. As a standard user, the prompt wants an administrator's name as well as a password.
 
-## 5. Clean up
+## 5. Uninstalling
+
+Use an app you can spare that is root-owned and has been opened at least once, so that macOS protects it (App Management).
+An iPhone or iPad app from the App Store is worth a try too.
+
+1. Applications > **Uninstall…**. The question says macOS will ask for a password. Cancel the password: the app stays, and
+   stays open if it was open.
+2. Uninstall again and approve. The app is in your Bin, owned by you, and its row is gone. Drag it back: it opens.
+3. `sudo ls "/Library/Application Support/Patched/Helper"` shows no folder left with an app in it, after each kind of app.
+4. As a standard user, Patched says the app can only be uninstalled from an administrator's account.
+5. If it fails, the exact reason is in the log:
+   `/usr/bin/log show --last 10m --predicate 'subsystem == "im.patched.app" AND category == "uninstall"'`.
+
+## 6. Clean up
 
 Switch the helper off in Settings (or uninstall Patched), then
 `sudo rm -rf "/Library/Application Support/Patched/Helper"`.

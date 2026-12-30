@@ -124,6 +124,16 @@ final class Exported: NSObject, PatchedHelperProtocol, @unchecked Sendable {
             catch { reply(HelperPolicy.reply(error)) }
         }
     }
+
+    func releaseApplication(at target: String, bundleID: String, grant: Data, reply: @escaping @Sendable (String?) -> Void) {
+        let caller = caller
+        idle.begin()
+        work.async {
+            defer { idle.end() }
+            do { try service.releaseApplication(at: target, bundleID: bundleID, grant: grant, caller: caller); reply(nil) }
+            catch { reply(HelperPolicy.reply(error)) }
+        }
+    }
 }
 
 final class Delegate: NSObject, NSXPCListenerDelegate {

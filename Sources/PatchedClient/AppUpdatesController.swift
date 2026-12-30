@@ -36,6 +36,8 @@ public protocol AppUpdateInstalling: Sendable {
     /// Replaces an App Store copy with its developer's own version, for a person's choice of that one app.
     func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool,
                           progress: UpdateProgressHandler?) async throws -> AppUpdateReport
+    /// Moves one app to the Bin, for a person's choice of that one app.
+    func uninstall(appAt path: String, quitIfRunning: Bool) async throws -> AppUninstallReport
 }
 
 extension AppUpdateInstalling {
@@ -44,6 +46,9 @@ extension AppUpdateInstalling {
     public func moveFromAppStore(_ swap: AppStoreSwap, appAt path: String, quitIfRunning: Bool,
                                  progress: UpdateProgressHandler?) async throws -> AppUpdateReport {
         throw InstallRefusal.adminReplaceUnavailable("this installer cannot move App Store apps")
+    }
+    public func uninstall(appAt path: String, quitIfRunning: Bool) async throws -> AppUninstallReport {
+        throw InstallRefusal.notInstallable("this installer cannot uninstall apps")
     }
     /// Installers without backups report none and delete nothing.
     public func backupUsage() -> (apps: Int, bytes: Int64) { (0, 0) }
@@ -219,7 +224,7 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
         /// so every place that offers, counts, announces or installs updates leaves it alone.
         case held
     }
-    public enum Activity: Equatable, Sendable { case idle, checking, updating, rollingBack, moving }
+    public enum Activity: Equatable, Sendable { case idle, checking, updating, rollingBack, moving, uninstalling }
     /// How an update would be installed. Anything but `standard` exists only with admin updates switched on.
     public enum Privilege: Equatable, Sendable {
         case standard
@@ -396,7 +401,7 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
         if status == .notInstallable {
             switch outcome?.edSignatureBlock {
             case .keyMalformed?: return String(localized: "Bad key")
-            case .signatureMissing?, .signatureMalformed?: return String(localized: "Unsigned")
+            case .signatureMissing?, .signatureMalformed?: return String(localized: "No valid signature")
             case nil: return String(localized: "Unconfirmed")
             }
         }
@@ -697,7 +702,7 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
 /// confirmation.
 @MainActor public final class AppUpdatesController: ObservableObject {
     @Published public private(set) var phase: AppUpdatesPhase = .idle
-    @Published public private(set) var rows: [AppUpdateRow] = []
+    @Published public internal(set) var rows: [AppUpdateRow] = []
     @Published public private(set) var isWorking = false
     @Published public private(set) var hasChecked = false
     /// When the last check finished successfully (this session). For the menu's String(localized: "Up to date") line.
@@ -741,6 +746,10 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
     @Published public private(set) var appStorePrompt: AppStoreMovePrompt?
     /// The app whose move the sheet is showing. nil when nothing is moving, or once Hide was pressed; the move goes on.
     @Published public private(set) var appStoreMoveShown: String?
+    /// The question, or the result, of uninstalling an app (UninstallApp.swift).
+    @Published public internal(set) var uninstallPrompt: UninstallPrompt?
+    /// Told the path of an app that has just been uninstalled.
+    var didUninstall: (@MainActor (String) -> Void)?
     /// nil (fixtures, `inert()`): moving is never offered.
     public var appStoreMoves: AppStoreMoveSupport?
     /// Apple's Installer is open; the view shows "Finish the installation in Apple's Installer, then press Done".
@@ -847,11 +856,11 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
     private let recheckApp: AppUpdateRecheck
     private let probeCatalogue: AppUpdateCatalogueProbe
     private let editCatalogue: AppUpdateCatalogueEdit?
-    private let installer: any AppUpdateInstalling
+    let installer: any AppUpdateInstalling
     private var checkTask: Task<Void, Never>?
     private var operation: Task<Void, Never>?
     private var generation = 0
-    private var epoch = 0
+    var epoch = 0
     private var deferredQuit: AppUpdateQuitConfirmation?
     private var rowsBeforeCheck: [AppUpdateRow] = []
     /// From the last finished check: apps whose lookup failed on the network, and apps that needed the network at all
@@ -872,7 +881,7 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
     /// learned from a real refusal stays, as before.
     private var earlyAdminPaths: Set<String> = []
     /// Cheap read-only "would Patched be unable to replace this itself?" test, injectable so fixtures never stat real folders.
-    private let likelyNeedsAdmin: @Sendable (String) -> Bool
+    let likelyNeedsAdmin: @Sendable (String) -> Bool
     private func markNeedsAdmin(_ path: String) { needsAdminPaths.insert(path); earlyAdminPaths.remove(path) }
     /// The one admin action in progress, so Done can reach it.
     private var currentAdmin: AdminInteraction?
@@ -1162,7 +1171,7 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
     public func check() {
         guard canCheck else { return }
         phase = .checking
-        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil
+        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil; uninstallPrompt = nil
         let mine = generation
         rowsBeforeCheck = rows
         let scanApps = scanApps, checkApps = checkApps
@@ -1269,7 +1278,7 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
         checkTask?.cancel(); checkTask = nil
         stopSelfLookup()
         stopMacOSLookup()
-        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil
+        generation += 1; epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil; uninstallPrompt = nil
         rows = rowsBeforeCheck
         phase = .idle
         summary = hasChecked ? Self.checkSummary(rows) : String(localized: "Check cancelled.")
@@ -1466,7 +1475,7 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
         // A clicked update is recorded like any single-app run; the scheduled run's is the scheduled one.
         let trigger: HistoryRun.Trigger = automatic ? .scheduled : .singleApp
         isWorking = true
-        epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil
+        epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil; uninstallPrompt = nil
         selfInstallStarts += 1
         selfInstall = .working(version: version, step: .downloading)
         let release = PatchedRelease(version: version, pageURL: own.url, assets: assets)
@@ -1519,7 +1528,7 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
         switch refusal {
         case .releaseSignatureInvalid?: reason = String(localized: "the download isn't signed with Patched's release key")
         case .releaseTeamMismatch?: reason = String(localized: "the download isn't signed with Patched's Developer ID")
-        case .releaseCertificateRevoked?: reason = String(localized: "Apple has revoked the download's signing certificate, so it can't be trusted")
+        case .releaseCertificateRevoked?: reason = String(localized: "Apple has revoked the download's signing certificate or notarisation, so it can't be trusted")
         case .releaseCertificateUnchecked?:
             reason = String(localized: "Patched couldn't check the download's certificate with Apple. Check your connection and try again")
         case .cannotPinIdentity?: reason = String(localized: "this copy of Patched has a damaged release Team ID, so it can't check the download. Install the new version from the release page")
@@ -2399,7 +2408,7 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
     /// Internal so the Self Service controller shares the same busy state.
     func launch(_ work: @escaping @MainActor () async -> Void, then: (@MainActor () -> Void)? = nil) {
         isWorking = true
-        epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil; deferredQuit = nil
+        epoch += 1; pendingQuit = nil; pendingUpgrade = nil; appStorePrompt = nil; uninstallPrompt = nil; deferredQuit = nil
         operation = Task { [weak self] in
             await work()
             guard let self else { return }
@@ -2829,7 +2838,7 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
 
     // MARK: Pure helpers
 
-    private func mutate(_ path: String, _ change: (inout AppUpdateRow) -> Void) {
+    func mutate(_ path: String, _ change: (inout AppUpdateRow) -> Void) {
         guard let index = rows.firstIndex(where: { $0.id == path }) else { return }
         change(&rows[index])
     }
@@ -3087,8 +3096,8 @@ public struct UpdateSourceSheet: Identifiable, Equatable, Sendable {
         return old.installedVersion == versionText(short: outcome.app.shortVersion, build: outcome.app.build)
     }
 
-    /// After one app was updated or rolled back: the line above the list counts what is on offer now.
-    private func countAgain() {
+    /// After one app was updated, rolled back or uninstalled: the line above the list counts what is on offer now.
+    func countAgain() {
         if hasChecked { summary = Self.checkSummary(rows) }
     }
 
@@ -3225,6 +3234,9 @@ struct LazyInstaller: AppUpdateInstalling {
         guard let fetcher else { throw InstallRefusal.adminReplaceUnavailable("no way to look up the developer's version") }
         return AppUpdateReport(try await real().moveFromAppStore(swap, appAt: path, quitIfRunning: quitIfRunning, fetcher: fetcher,
                                                                   progress: progress))
+    }
+    func uninstall(appAt path: String, quitIfRunning: Bool) async throws -> AppUninstallReport {
+        try await real().uninstall(appAt: path, quitIfRunning: quitIfRunning)
     }
     func recoverUnfinished(quitIfRunning: Bool) async -> AppRecoveryResult {
         guard let installer = try? real() else { return AppRecoveryResult(entries: []) }

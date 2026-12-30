@@ -130,7 +130,7 @@ public struct AppPolicies: Sendable, Equatable {
             return held(String(localized: "Use only BundleID, Action, MaxVersion and Reason."))
         }
         if d["Reason"] != nil, reason == nil {
-            return held(String(localized: "The Reason must be text of at most \(AppPolicyLimits.reasonBytes) characters, on one line."))
+            return held(String(localized: "The Reason must be text of at most \(AppPolicyLimits.reasonBytes) UTF-8 bytes, on one line."))
         }
         switch text("Action") {
         case "hold"?:
@@ -168,7 +168,7 @@ public struct AppPolicies: Sendable, Equatable {
     }
 
     /// Whether any policy names this app.
-    func names(_ bundleID: String) -> Bool { !matching(bundleID).isEmpty }
+    public func names(_ bundleID: String) -> Bool { !matching(bundleID).isEmpty }
 
     public func hold(for outcome: AppCheckOutcome) -> AppPolicy? {
         guard case .updateAvailable(let offer) = outcome.result else { return nil }

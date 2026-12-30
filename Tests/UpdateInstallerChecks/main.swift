@@ -2716,6 +2716,7 @@ registerSingleInstanceChecks()
 registerBackupCleanupChecks()
 registerSettledRecoveryChecks()
 registerHomebrewChecks()
+registerUninstallAppChecks()
 
 // Run only the temporary-root migration checks when requested explicitly.
 if Array(CommandLine.arguments.dropFirst()) == ["--migration"] { cases.removeAll() }

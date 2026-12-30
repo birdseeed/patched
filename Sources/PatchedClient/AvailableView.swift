@@ -31,8 +31,7 @@ public struct AvailableView: View {
                     Text(verbatim: problem).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     Spacer(minLength: 8)
                 }
-                .padding(10)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.red.opacity(0.16)))
+                .bannerPanel(Color.red.opacity(0.16))
             }
             if !controller.rows.isEmpty { filters }
             Divider()
@@ -53,6 +52,7 @@ public struct AvailableView: View {
         .padding(MarginScrollView<EmptyView>.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .task { await controller.reload(fetching: true) }
+        .uninstallAlert(controller.updates)
         // A reload can remove the chosen category; go back to All rather than show an empty list.
         .onChange(of: controller.categories) { categories in
             if let chosen = category, !categories.contains(chosen) { category = nil }
@@ -187,7 +187,7 @@ private struct AvailableRowView: View {
                     .buttonStyle(.bordered)
                     .accessibilityLabel(Text("Cancel installing \(row.name)"))
             case .none:
-                EmptyView()
+                if let installed = controller.uninstallableApp(for: row) { UninstallButton(row: installed, controller: controller.updates) }
             }
         }
     }

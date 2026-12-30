@@ -210,7 +210,6 @@ public struct HistoryView: View {
             Button(action: {}) { ColumnButtonLabel(Text("Check Again"), column: UpdatesButtonColumn.trailing) }
                 .borderedButton(prominent: true)
                 .hidden().disabled(true).accessibilityHidden(true)
-            MoreActionsMenuSpacer().padding(.leading, 12 - 8)
         }
     }
 
@@ -282,15 +281,14 @@ public struct HistoryView: View {
             .frame(maxWidth: 260)
             Spacer(minLength: 0)
             if let exportNotice { Text(verbatim: exportNotice).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
-            // Laid out exactly like Export CSV… on Applications: on the row under the header, the same column width,
-            // and inset by the same hidden "…" menu, so the button sits in the same place on both screens.
+            // Laid out exactly like Export CSV… on Applications: on the row under the header, the same column width
+            // and the same trailing edge, so the button sits in the same place on both screens.
             Button(action: { exportShown = true }) { ColumnButtonLabel(Text("Export CSV…"), column: UpdatesButtonColumn.trailing) }
                 .borderedButton(prominent: false)
                 .disabled(history.runs.isEmpty)
                 .help(Text("Saves the history as a CSV file where you choose"))
                 .accessibilityHint(Text("Choose an optional date range, then where to save the file"))
                 .popover(isPresented: $exportShown, arrowEdge: .bottom) { exportOptions }
-            MoreActionsMenuSpacer()
         }
         .listControlsRow()
     }

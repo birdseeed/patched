@@ -5,7 +5,7 @@ import PatchedShell
 
 private typealias AppsListState<Value> = State<Value>
 
-/// Reveals an installed app in Finder. The only thing the Applications list can do to an app.
+/// Reveals an installed app in Finder.
 @MainActor @_spi(Testing) public protocol FileRevealing: AnyObject {
     func reveal(path: String)
 }
@@ -96,6 +96,7 @@ extension AppUpdateRow {
         case .updating: return String(localized: "Updating…")
         case .rollingBack: return String(localized: "Rolling back…")
         case .moving: return String(localized: "Moving…")
+        case .uninstalling: return String(localized: "Uninstalling…")
         }
     }
 
@@ -160,7 +161,8 @@ extension AppUpdateRow {
     public func showInUpdates(_ row: AppUpdateRow) { if row.hasUpdateToShow { showUpdate(row.id) } }
 }
 
-/// The Applications screen: every installed app from the Updates controller's last check, read-only.
+/// The Applications screen: every installed app from the Updates controller's last check. Changing one (Move…, Uninstall…)
+/// always asks first, through the controller.
 public struct AppsListView: View {
     @ObservedObject private var controller: AppUpdatesController
     private let actions: AppsListActions
@@ -215,23 +217,8 @@ public struct AppsListView: View {
                     controller.finishAppStoreMoveNote()
                 })
             }
-            HStack(spacing: 12) {
-                TextField("Search by name or bundle ID", text: $query).textFieldStyle(.roundedBorder).frame(maxWidth: 260)
-                Picker("Show", selection: Binding(get: { activeFilter }, set: { filter = $0 })) {
-                    ForEach(AppsListModel.availableFilters(controller.applicationsRows)) { Text($0.title).tag($0) }
-                }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                Spacer(minLength: 0)
-                if let exportNotice { Text(verbatim: exportNotice).font(.callout).foregroundStyle(.secondary).lineLimit(1) }
-                // The same column width as the check button above it, and inset by the same hidden "…" menu, so
-                // both buttons end where the rows' status column ends.
-                Button(action: export) { ColumnButtonLabel(Text("Export CSV…"), column: UpdatesButtonColumn.trailing) }
-                    .borderedButton(prominent: false)
-                    .disabled(!Self.exportEnabled(controller))
-                    .help(Text("Saves every app Patched found, with available updates marked, as a CSV file where you choose"))
-                MoreActionsMenuSpacer()
-            }
-            .listControlsRow()
+            controls
+            if let exportNotice { Text(verbatim: exportNotice).font(.callout).foregroundStyle(.secondary) }
             Divider()
             if visible.isEmpty { emptyState } else { list }
         }
@@ -248,10 +235,11 @@ public struct AppsListView: View {
         // Nothing left to move: back to every app.
         .onChange(of: controller.movableAppStoreRows.isEmpty) { none in if none { onlyMovable = false } }
         .appStoreMoveSheet(controller)
+        .uninstallAlert(controller)
     }
 
     /// Laid out like the Updates screen's header: the summary first, then Cancel while checking, then the same
-    /// prominent check button with the same titles, width and right-hand inset, all on the summary's first baseline.
+    /// prominent check button with the same titles, width and right-hand edge, all on the summary's first baseline.
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(verbatim: subtitle).font(.body.weight(.semibold))
@@ -261,15 +249,47 @@ public struct AppsListView: View {
                 ProgressView().controlSize(.small)
                 Button(action: { controller.cancelCheck() }) { Text("Cancel") }.borderedButton(prominent: false)
             }
-            // Sized to the same column and inset by the same hidden "…" menu as on Updates, so the button sits in
-            // exactly the same place on both screens.
+            // Sized to the same column as on Updates, and at the same trailing edge, so the button sits in exactly the
+            // same place on both screens.
             Button(action: { controller.check() }) {
                 ColumnButtonLabel(Text(Self.checkButtonTitle(controller)), column: UpdatesButtonColumn.trailing)
             }
                 .borderedButton(prominent: true)
                 .disabled(!Self.checkNowEnabled(controller))
-            MoreActionsMenuSpacer().padding(.leading, 12 - 8)
         }
+    }
+
+    /// On one line where everything fits; in a narrow window the segments go underneath, so nothing is squeezed.
+    private var controls: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { searchField; filterPicker; Spacer(minLength: 0); exportControls }
+                .listControlsRow()
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) { searchField; Spacer(minLength: 0); exportControls }
+                    .listControlsRow()
+                filterPicker
+            }
+        }
+    }
+
+    private var searchField: some View {
+        TextField("Search by name or bundle ID", text: $query).textFieldStyle(.roundedBorder)
+            .frame(minWidth: 180, idealWidth: 180, maxWidth: 260)
+    }
+
+    private var filterPicker: some View {
+        Picker("Show", selection: Binding(get: { activeFilter }, set: { filter = $0 })) {
+            ForEach(AppsListModel.availableFilters(controller.applicationsRows)) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+
+    private var exportControls: some View {
+        // The same column width as the check button above it, so both edges of the two line up.
+        Button(action: export) { ColumnButtonLabel(Text("Export CSV…"), column: UpdatesButtonColumn.trailing) }
+            .borderedButton(prominent: false)
+            .disabled(!Self.exportEnabled(controller))
+            .help(Text("Saves every app Patched found, with available updates marked, as a CSV file where you choose"))
     }
 
     /// The same titles as the Updates screen's check button.
@@ -411,10 +431,11 @@ private struct AppsListRowView: View {
                         .help(Text("Replaces the App Store copy with the developer's version, so that Patched can keep it up to date"))
                         .accessibilityLabel(Text("Move \(row.name) to its developer's version"))
                 }
+                if controller.offersUninstall(row) { UninstallButton(row: row, controller: controller) }
             }
-            Menu { menuItems } label: { Image(systemName: "ellipsis.circle").accessibilityLabel(Text("Actions for \(row.name)")) }
+            Menu { menuItems } label: { MoreActionsIcon().accessibilityLabel(Text("Actions for \(row.name)")) }
                 .moreActionsMenuStyle()
-                // 12 pt from the status, as on Updates, so the status ends where the header's buttons end.
+                // 12 pt from what is before it, as on Updates.
                 .padding(.leading, 12 - 10)
         }
         .padding(.vertical, 8)
@@ -431,6 +452,9 @@ private struct AppsListRowView: View {
         }
         SkipVersionMenuItem(row: row, controller: controller)
         AppStoreMoveMenuItems(row: row, controller: controller)
+        if controller.offersUninstall(row) {
+            Button("Uninstall…") { controller.askToUninstall(id: row.id) }.disabled(!controller.canUninstall(row))
+        }
         if controller.canIgnore(row) { Button("Hide") { controller.ignore(id: row.id) } }
         if controller.canStopIgnoring(row) { Button("Unhide") { controller.stopIgnoring(id: row.id) } }
         if controller.offersSourceEdit(row) || controller.offersMissingAppReport(row) { Divider() }

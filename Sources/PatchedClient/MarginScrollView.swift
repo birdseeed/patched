@@ -50,42 +50,33 @@ private struct MarginScrollContentWidthKey: PreferenceKey {
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
 }
 
+/// The label of a row's "…" menu: a 22 pt hit target, all of it clickable, with the smaller icon at its trailing end. The
+/// symbol has a point of empty space around its circle, which is taken off so that the circle itself ends on the line.
+struct MoreActionsIcon: View {
+    var body: some View {
+        Image(systemName: "ellipsis.circle").padding(.trailing, -1)
+            .frame(minWidth: 22, minHeight: 22, alignment: .trailing).contentShape(Rectangle())
+    }
+}
+
 extension View {
-    /// The "…" actions menu on list rows: the bare icon in the accent colour with no button padding, so its edge lines
-    /// up with the trailing edge of the controls above the list.
+    /// The "…" actions menu on list rows, labelled with `MoreActionsIcon`: the bare icon in the accent colour, drawn right up to the trailing edge, where the
+    /// divider and the buttons above the list end too. Everything on the right of a list screen ends on that one line.
     func moreActionsMenuStyle() -> some View {
-        // A 22 pt hit target (the bare icon is smaller) that the icon stays centred in, whole of it clickable.
-        // The spacer uses this too, so the widths stay equal.
-        menuStyle(.button).buttonStyle(.plain).foregroundStyle(Color.accentColor).menuIndicator(.hidden)
-            .frame(minWidth: 22, minHeight: 22).contentShape(Rectangle()).fixedSize()
+        menuStyle(.button).buttonStyle(.plain).foregroundStyle(Color.accentColor).menuIndicator(.hidden).fixedSize()
             .help("More Actions")
     }
-}
 
-/// An invisible stand-in for a row's "…" menu, the same width, for a header whose buttons should line up with the
-/// rows' buttons rather than with the menu.
-struct MoreActionsMenuSpacer: View {
-    var body: some View {
-        Menu {} label: { Image(systemName: "ellipsis.circle") }
-            .moreActionsMenuStyle()
-            .hidden().disabled(true).accessibilityHidden(true)
-    }
-}
-
-extension View {
     /// The row of search and filter controls under a screen's header (Applications, History). One fixed height on
     /// every screen, so Export CSV… at its right-hand end sits in exactly the same place whichever controls share it.
     func listControlsRow() -> some View {
         frame(height: 28)
     }
 
-    /// A tinted line above the list (Patched's own update, What's new, the self-update offer): its buttons end where
-    /// the header's and the rows' buttons end, short of the rows' "…" menu, while its background still runs to the margin.
-    func bannerInsetsAlignedWithRowButtons() -> some View {
-        HStack(spacing: 0) {
-            self
-            MoreActionsMenuSpacer().padding(.leading, 12)
-        }
-        .padding(.leading, 10).padding(.vertical, 6)
+    /// A tinted panel above the list. Its text starts and its buttons end where everything else on the screen does; only the
+    /// tint reaches a little further, into the margin.
+    func bannerPanel(_ tint: Color, verticalPadding: CGFloat = 10) -> some View {
+        padding(.vertical, verticalPadding)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(tint).padding(.horizontal, -10))
     }
 }

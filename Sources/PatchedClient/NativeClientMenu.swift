@@ -466,16 +466,19 @@ public struct NativeClientMenuView: View {
         }
     }
 
+    /// The question, and what follows its question mark. Chinese uses a full-width one with no space after it.
+    public nonisolated static func alertParts(_ question: String) -> (title: String, detail: String) {
+        guard let mark = question.range(of: "? ") ?? question.range(of: "\u{FF1F}") else { return (question, "") }
+        return (question[..<mark.upperBound].trimmingCharacters(in: .whitespaces), String(question[mark.upperBound...]))
+    }
+
     /// "Update Patched to X?" with "Patched will quit and reopen." below. Cancel is the default button, so
     /// Return never installs; only a click on Update and Reopen does.
     @MainActor public static func askInAlert(_ question: String) -> Bool {
         let alert = NSAlert()
-        if let mark = question.range(of: "? ") {
-            alert.messageText = String(question[..<mark.lowerBound]) + "?"
-            alert.informativeText = String(question[mark.upperBound...])
-        } else {
-            alert.messageText = question
-        }
+        let parts = alertParts(question)
+        alert.messageText = parts.title
+        alert.informativeText = parts.detail
         alert.alertStyle = .informational
         alert.addButton(withTitle: String(localized: "Cancel"))
         alert.addButton(withTitle: String(localized: "Update and Reopen"))

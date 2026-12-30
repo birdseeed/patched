@@ -50,7 +50,7 @@ public struct SettingsView: View {
     /// The FAQ's automatic updates answer, which carries the detail these short lines leave out.
     static let updatesFAQURL = URL(string: "https://patched.im/faq#automatic-updates")!
     public static let scheduleText = String(localized: "Patched checks for updates when it opens and every 3 hours.")
-    public static let automaticDetailText = String(localized: "Once a day, Patched installs updates it can make without admin rights. You can roll back any app update.")
+    public static let automaticDetailText = String(localized: "Once a day, Patched installs updates it can make without admin rights. You can roll an update back while Patched has a backup, but not one that came as an installer package.")
     /// Under "Make open apps update".
     public static let openAppsDetailText = String(localized: "Open apps are skipped unless this is on. Then Patched asks you to quit them, updates them and reopens them. It never force quits.")
     /// Under "Make open apps update" while automatic updates are off, so the greyed out pickers say why.

@@ -46,6 +46,16 @@ final class FakeHelper: PrivilegedHelperServing, @unchecked Sendable {
     private(set) var storeMoves: [String] = []
     private(set) var storeRestores: [String] = []
 
+    var failRelease: InstallRefusal?
+    /// What the helper does to the app it was asked for.
+    var onRelease: (@Sendable (String) throws -> Void)?
+    private(set) var releases: [(target: String, bundleID: String, grant: Data)] = []
+    func releaseApplication(at target: String, bundleID: String, grant: Data) async throws {
+        let failure = lock.withLock { () -> InstallRefusal? in releases.append((target, bundleID, grant)); return failRelease }
+        if let failure { throw failure }
+        try onRelease?(target)
+    }
+
     var isActive: Bool { lock.withLock { active } }
 
     func replaceAppStoreApplication(at target: String, withStagedBundleAt staged: String) async throws {

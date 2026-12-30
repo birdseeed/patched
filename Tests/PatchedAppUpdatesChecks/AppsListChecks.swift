@@ -245,6 +245,78 @@ private func noSourceOutcome(_ name: String, _ reason: NoSourceReason, id: Strin
         try expect(controller.updateAllInvocations == 0 && controller.phase == .idle, "Update All or a check started")
     }
 
+    check("apps list: in the narrowest window every button and control stays inside the margins; written to PATCHED_NARROW_PNGS") {
+        // The narrowest list: the smallest window, beside the widest sidebar (280) and its divider.
+        let narrowest = NativeClientRootView.minimumWidth - 281
+        try expect(NSHostingController(rootView: NativeClientRootView(session: NativeClientSession(navigation: ShellNavigation(destination: .applications))))
+            .sizeThatFits(in: NSSize(width: 100, height: 100)).width >= NativeClientRootView.minimumWidth, "the window can be made narrower")
+        func long(_ name: String, store: Bool = false) -> InstalledApp {
+            InstalledApp(name: name, path: "/Fake/\(name).app", bundleID: "com.example." + name.filter(\.isLetter).lowercased(),
+                         shortVersion: "16.118.1", build: "16.118.26121500", isAppStore: store)
+        }
+        let movable = long("Movable App With A Long Name", store: true), back = long("Rolled Back App With A Long Name")
+        let installer = FakeInstaller()
+        installer.backups = [try backup(back, version: "16.117.0")]
+        // The rows with the most buttons, and a hidden app, which adds the Hidden segment.
+        let controller = makeController(outcomes: [
+            storeOutcome(movable, version: "16.119.26122900"), outcome(back, .upToDate),
+            outcome(long("Updatable App With A Long Name"), .updateAvailable(offer("16.119.26122900"))),
+            noSourceOutcome("Secret", .ignored)], installer: installer, editCatalogue: { _, _ in })
+        let swap = AppStoreSwap(name: movable.name, bundleID: movable.bundleID!, teamID: "TEAM123456", appStoreID: 77,
+                                source: .homebrewCask(token: "movable"), data: .stays, caution: nil)
+        let seen = MemoryAppStoreMoveStore(); seen.noteSeen = true
+        controller.appStoreMoves = AppStoreMoveSupport(swap: { $1 == swap.bundleID ? swap : nil }, entry: { _ in nil }, store: seen, reveal: { _ in })
+        await runCheck(controller)
+        let rows = controller.applicationsRows
+        try expect(rows.filter { controller.offersUninstall($0) }.count >= 3 && controller.movableAppStoreRows.count == 1
+                   && AppsListModel.availableFilters(rows).contains(.hidden), "the fixture lost a button")
+        for width in [narrowest, NativeClientRootView.minimumWidth - 201, NativeClientRootView.minimumWidth] {
+            for (name, png) in [("applications", try paintView(AppsListView(controller: controller, showUpdate: { _ in }), width: width, height: 440)),
+                                ("updates", try paintView(AppUpdatesView(controller: controller), width: width, height: 440))] {
+                if let output = ProcessInfo.processInfo.environment["PATCHED_NARROW_PNGS"] {
+                    try png.write(to: URL(fileURLWithPath: "\(output)/\(name)-\(Int(width)).png"))
+                }
+                let image = try NSBitmapImageRep(data: png).unwrap(), scale = image.pixelsWide / Int(width)
+                func inked(_ from: Int, _ to: Int) -> Int {
+                    var count = 0
+                    for y in stride(from: 0, to: image.pixelsHigh, by: 2) {
+                        for x in (from * scale)..<(to * scale) {
+                            // Any colour counts: the … menus take the Mac's accent colour.
+                            guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
+                            if min(c.redComponent, c.greenComponent, c.blueComponent) < 0.9 { count += 1 }
+                        }
+                    }
+                    return count
+                }
+                try expect(inked(Int(width) - 6, Int(width)) == 0 && inked(0, 6) == 0, "\(name) runs past the edge at \(Int(width))")
+                try expect(inked(Int(width) - 42, Int(width) - 20) > 60, "no … menus in the right-hand column of \(name) at \(Int(width))")
+            }
+            let text = try paintedText(AppsListView(controller: controller, showUpdate: { _ in }).frame(width: width, height: 440))
+            for title in ["Search by name", "Export CSV", "No source", "Hidden", "Move", "Uninstall"] {
+                try expect(text.contains(title), "\(title) is squeezed or cut off at \(Int(width)): \(text)")
+            }
+        }
+        // The window's usual 1009 points beside a 200-point sidebar: one line, so where a second would be is empty.
+        let usual = try NSBitmapImageRep(data: try paintView(AppsListView(controller: controller, showUpdate: { _ in }), width: 808, height: 440)).unwrap()
+        let scale = usual.pixelsWide / 808
+        for y in (99 * scale)..<(108 * scale) {
+            for x in stride(from: 20 * scale, to: 788 * scale, by: 2) {
+                try expect((usual.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)?.redComponent ?? 1) > 0.95, "the controls wrap in the usual window (x \(x), y \(y))")
+            }
+        }
+    }
+
+    check("uninstall messages: each likely refusal has its own words, and a failed move says the app is still installed") {
+        func text(_ refusal: any Error) -> String { AppUpdatesController.uninstallFailure(name: "Example", refusal) }
+        struct Other: Error {}
+        let general = text(Other())
+        let own: [InstallRefusal] = [.io("x"), .privilegedReplaceFailed("x"), .notEnoughSpace("x"), .unsafePath("x"), .bundleNotFound("x"),
+                                     .busy("x"), .unfinishedTransaction("x"), .adminDenied("x"), .needsAdmin("x"), .appRunning("x")]
+        try expect(Set(own.map(text)).count == own.count && !own.map(text).contains(general), "shared words: \(own.map(text))")
+        for refusal in [own[0], own[1]] { try expect(text(refusal).contains("still installed"), text(refusal)) }
+        try expect(general.contains("still in place") && text(InstallRefusal.unsafeSymlink("x")) == text(own[3]), general)
+    }
+
     check("apps list: Export CSV lists every app found, with updates marked, and only after a check") {
         let empty = makeController(outcomes: [outcome(app("Alpha"), .upToDate)])
         try expect(!AppsListView.exportEnabled(empty), "export offered before any check")
@@ -283,12 +355,10 @@ private func noSourceOutcome(_ name: String, _ reason: NoSourceReason, id: Strin
         let view = try String(contentsOfFile: sourcesRoot() + "/PatchedClient/AppsListView.swift", encoding: .utf8)
         for token in ["Text(\"Export CSV…\")", ".disabled(!Self.exportEnabled(controller))", "AppsListCSV.text(rows)", "let rows = controller.rows",
                       "panel.allowedContentTypes = [.commaSeparatedText]",
-                      // Lined up with Check Again and the rows' status column, as on Updates.
+                      // As wide as Check Again. RightEdgeChecks measures where both end.
                       "ColumnButtonLabel(Text(\"Export CSV…\"), column: UpdatesButtonColumn.trailing)", ".padding(.leading, 12 - 10)"] {
             try expect(view.contains(token), "Applications list lacks \(token)")
         }
-        let exportAt = view.range(of: "Button(action: export)")!.lowerBound
-        try expect(view[exportAt...].prefix(700).contains("MoreActionsMenuSpacer()"), "Export CSV… is not inset by the hidden menu")
     }
     check("apps list: Check Now stays after a check, and a catalogue failure is explained") {
         let controller = await mixedController()

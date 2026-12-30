@@ -298,7 +298,7 @@ public enum SelfUpdateSoak {
     /// Shown when an organisation's open app value was ignored. It fails safe: no app is ever quit.
     public static let openAppInvalidNote = String(localized: "Your organisation set an open app value Patched could not use, so Patched never quits open apps to update them.")
     /// Under "Also update Patched itself", in Settings and first-run setup.
-    public static let selfUpdatesDetailText = String(localized: "Patched installs its own new versions a day after they come out, without asking, then reopens and lets you know it was updated.")
+    public static let selfUpdatesDetailText = String(localized: "Patched installs its own new versions without asking, at least 24 hours after it first sees them, then reopens and lets you know it was updated.")
 
     /// In place of `selfUpdatesDetailText` when whoever manages this Mac installs new versions of Patched.
     public static let organisationInstallText = String(localized: "Patched was installed here for everyone who uses this Mac, so whoever manages the Mac installs new versions of it.")

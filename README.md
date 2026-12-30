@@ -271,8 +271,21 @@ sidebar with the packages that `brew outdated` reports. Homebrew supplies these 
 a developer's signature, so they are never part of Update All on the Updates screen, automatic updates or notifications.
 Each one updates when you click it.
 
+When you uninstall one in Patched, Homebrew's record of it goes too. If Homebrew would do more than that, such as run a
+script, Patched leaves it alone and shows you the command to run.
+
 Patched only runs a Homebrew that belongs to your account, at `/opt/homebrew` or `/usr/local`, and never gives it a
 password.
+
+## Uninstalling an app
+
+Each app on the Applications screen has an **Uninstall…** button, and so does an app you have just installed from the
+Catalogue. Patched asks first, quits the app if it is open, then moves it to the Bin. You can drag it back until you empty
+the Bin. Only the app goes: your settings, your documents and anything the app installed elsewhere stay on your Mac.
+
+An app owned by the system or another account needs the admin helper, and macOS asks for an administrator's password each
+time. Patched doesn't offer this for macOS's own apps or for apps your organisation has set a policy for. To remove Patched itself,
+use **Uninstall Patched…**. See `THREAT-MODEL.md`, "Uninstalling an app".
 
 ## Apps owned by the system
 
@@ -389,13 +402,13 @@ is an array of dictionaries, at most 500 entries:
 
 | Key | Type | Meaning |
 | --- | --- | --- |
-| `Name` | String | Required. The name people see, up to 128 characters. |
+| `Name` | String | Required. The name people see, up to 128 bytes of UTF-8 text. |
 | `TeamID` | String | Required. The developer's Apple Team ID (ten capital letters or digits). The download must be signed by this team. |
 | `SparkleFeedURL` | String | The app's Sparkle appcast, https only, with no user name or password in it. |
 | `HomebrewCask` | String | A Homebrew cask token, for example `firefox`. Give exactly one of `SparkleFeedURL` and `HomebrewCask`. |
 | `BundleID` | String | Optional, but give it for every entry. The installed app must have exactly this bundle ID. Without it, any app signed and notarised by the entry's Team ID is accepted, and the download must hold exactly one app. `patched catalogue list` warns about entries without one. |
-| `Description` | String | Optional, up to 512 characters. |
-| `Category` | String | Optional, up to 64 characters, for filtering. |
+| `Description` | String | Optional, up to 512 bytes of UTF-8 text. |
+| `Category` | String | Optional, up to 64 bytes of UTF-8 text, for filtering. |
 | `NeedsAdmin` | Boolean | Optional. `true` shows the app greyed out ("needs admin rights") and never installs it. |
 
 Each entry is checked on its own. One with a missing or misspelt key, a value of the wrong type, a

@@ -162,8 +162,7 @@ public struct AdminHelperBanner: View {
                 Button(AdminHelperController.bannerDismiss) { controller.dismissBanner() }
                 Button(AdminHelperController.bannerButton) { controller.openLoginItems() }.keyboardShortcut(.defaultAction)
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.accentColor.opacity(0.08)))
+            .bannerPanel(Color.accentColor.opacity(0.08), verticalPadding: 12)
         }
     }
 }
