@@ -86,7 +86,8 @@ extension Sequence where Element == AppCheckOutcome {
 /// Chooses a source for each installed app, resolves the latest release and compares it with what is installed.
 /// Source precedence: user catalogue, Mac App Store receipt, Sparkle `SUFeedURL`, Electron `app-update.yml`,
 /// Homebrew (the cask that installed the app, then a match by app filename, then by bundle ID). When the app's own Sparkle
-/// or Electron feed is broken, Homebrew is asked instead: see `afterBrokenFeed`.
+/// or Electron feed is broken, Homebrew is asked instead: see `afterBrokenFeed`. A copy that follows a long-term or test
+/// version is kept on it: see `mozillaDecision` and `keepingTrack`.
 public struct UpdateChecker: Sendable {
     private let fetcher: any HTTPFetching
     private let caskIndex: any CaskIndexProviding
@@ -249,8 +250,9 @@ public struct UpdateChecker: Sendable {
                 return make(source, offer.map(CheckResult.updateAvailable) ?? .upToDate)
             }
             return make(nil, .refused(reason))
-        case .source(let source, _):
-            let resolved: Result<UpdateOffer, RefusalReason>
+        case .source(let chosen, _):
+            var source = chosen
+            var resolved: Result<UpdateOffer, RefusalReason>
             switch source {
             case .sparkle(let feed): resolved = await SparkleResolver.resolve(feed: feed, fetcher: fetcher, environment: environment, installedBuild: app.build, installedShortVersion: app.shortVersion)
             case .electron(let feed): resolved = await ElectronResolver.resolve(feed: feed, fetcher: fetcher, environment: environment)
@@ -260,6 +262,10 @@ public struct UpdateChecker: Sendable {
             case .appStore(let trackID):
                 // Only reachable through a hand-written catalogue source; it cannot name a track ID, so refuse.
                 resolved = .failure(.invalidSource("App Store source id\(trackID) cannot be set by catalogue"))
+            }
+            if case .success(let offer) = resolved {
+                let kept = await keepingTrack(app, source: source, offer: offer, trace: trace)
+                source = kept.source; resolved = .success(kept.offer)
             }
             switch resolved {
             case .failure(let reason):
@@ -382,7 +388,15 @@ public struct UpdateChecker: Sendable {
     }
 
     private func decide(_ app: InstalledApp, siblings: Set<String>, trace: ExplainTrace?) async -> Decision {
-        if let id = app.bundleID, let (source, isBuiltIn) = sourceEntry(for: id) {
+        let entry = app.bundleID.flatMap(sourceEntry(for:))
+        if entry?.isBuiltIn != false, let decision = mozillaDecision(app, trace: trace) { return decision }
+        if let id = app.bundleID, let (source, isBuiltIn) = entry {
+            // Patched's own list names the regular cask. Homebrew's record of the exact one it installed is better.
+            if isBuiltIn, case .homebrewCask(let token) = source, let record = homebrew.record(forAppAt: app.path), record.isFromMainTap,
+               record.token.hasPrefix(token + "@"), case .success(let index) = await caskIndex.index(), index.contains(token: record.token) {
+                trace?.add("curated catalogue: entry for \(id) -> \(token), but Homebrew installed this copy as \(record.token), so that is used")
+                return .source(.homebrewCask(token: record.token))
+            }
             trace?.add("\(isBuiltIn ? "curated catalogue" : "catalogue"): entry for \(id) -> \(source.kind) \(source.locator)")
             switch source {
             case .sparkle(let feed), .electron(let feed):
@@ -405,6 +419,77 @@ public struct UpdateChecker: Sendable {
         }
         trace?.add("Electron: no usable app-update.yml")
         return await decideFromHomebrew(app, siblings: siblings, trace: trace)
+    }
+
+    /// Firefox and Thunderbird, whose release and ESR copies look the same from outside. An ESR or beta copy is checked
+    /// against that line only, whatever Homebrew's record says, and a copy that can't be identified is left alone. nil for
+    /// a regular copy, which is checked like any other app, and for every other app.
+    private func mozillaDecision(_ app: InstalledApp, trace: ExplainTrace?) -> Decision? {
+        guard !app.isAppStore, let id = app.bundleID, let cask = MozillaTrack.casks[id] else { return nil }
+        guard let track = app.applicationINI.flatMap(MozillaTrack.init(applicationINI:)) else {
+            trace?.add("release line: application.ini is missing or doesn't say which line this copy follows; nothing is offered")
+            return .none(.unknownTrack)
+        }
+        trace?.add("release line: \(track.rawValue), from application.ini")
+        switch track {
+        case .release: return nil
+        case .esr, .beta: return .source(.homebrewCask(token: cask + "@" + track.rawValue))
+        }
+    }
+
+    /// The offer for a copy that follows a long-term or test version: that line's own newer release when Homebrew has
+    /// one, otherwise the regular release marked `leavesTrack`, so it is installed only when the user asks for it.
+    /// Unchanged for every other app, for an app's own Sparkle feed, and for a source the user chose.
+    private func keepingTrack(_ app: InstalledApp, source: UpdateSource, offer: UpdateOffer,
+                              trace: ExplainTrace?) async -> (source: UpdateSource, offer: UpdateOffer) {
+        let same = (source, offer)
+        guard !app.isAppStore, app.bundleID.map({ catalogue.entries[$0] == nil }) ?? true else { return same }
+        let isHomebrew: Bool
+        switch source {
+        case .homebrewCask(let token):
+            guard !token.contains("@") else { return same }
+            isHomebrew = true
+        case .sparkle: guard app.sparkleFeed == nil else { return same }; isHomebrew = false
+        // electron-builder follows test versions on GitHub by itself; the "latest" address Patched reads never has them.
+        case .electron(let feed): guard feed.host?.lowercased() == "github.com" else { return same }; isHomebrew = false
+        case .githubRelease: isHomebrew = false
+        case .appStore: return same
+        }
+        let isTest = ReleaseTrack.isTestCopy(app) && ReleaseTrack.label(in: offer.displayVersion) == nil
+        let series = ReleaseTrack.series(app.shortVersion)
+        guard isTest || (isHomebrew && series != nil && series != ReleaseTrack.series(offer.displayVersion)),
+              case .success(let index) = await caskIndex.index() else { return same }
+        let others = index.otherTracks(ofAppNamed: app.bundleFileName)
+        func newer(from token: String) async -> (UpdateSource, UpdateOffer)? {
+            guard case .success(let own) = await HomebrewResolver.resolve(token: token, fetcher: fetcher, environment: environment),
+                  case .success(true) = Self.isNewer(own, than: app) else { return nil }
+            return (own.source, own)
+        }
+        func leaving(_ kind: ReleaseTrack.Kind) -> (UpdateSource, UpdateOffer) {
+            trace?.add("release line: \(offer.displayVersion) is the regular version and this copy is a \(kind == .test ? "test" : "long-term") version; only a click installs it")
+            var marked = offer
+            marked.leavesTrack = kind
+            return (source, marked)
+        }
+        if isHomebrew, case .homebrewCask(let token) = source, let series, let longTerm = others.first(where: { $0.token == token + "@lts" }) {
+            let current = ReleaseTrack.series(longTerm.version.split(separator: ",").first.map(String.init))
+            guard series == current || ReleaseTrack.longTermSeries[token]?.contains(series) == true else { return same }
+            trace?.add("release line: \(series) is a long-term version")
+            if series == current, let own = await newer(from: longTerm.token) { return own }
+            return leaving(.longTerm)
+        }
+        guard isTest, !others.isEmpty else { return same }
+        // A test cask is used only when its versions are labelled as the installed copy's is. Others publish a number that
+        // the app itself doesn't show, and the download would then be refused as the wrong version.
+        if isHomebrew, let label = ReleaseTrack.label(in: app.shortVersion) {
+            let matching = others.filter { ReleaseTrack.label(in: $0.version) == label }
+            let own = matching.count == 1 ? matching.first : matching.first { $0.token.hasSuffix("@" + label) }
+            if let own, let found = await newer(from: own.token) {
+                trace?.add("release line: \(label), so \(own.token) is used")
+                return found
+            }
+        }
+        return leaving(.test)
     }
 
     private func decideFromHomebrew(_ app: InstalledApp, siblings: Set<String>, trace: ExplainTrace?) async -> Decision {

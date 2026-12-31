@@ -71,12 +71,19 @@ public enum VersionComparator {
     /// identifiers, but only when both start with a ranked label: alpha (a) < beta (b) < pre/preview < rc, then
     /// the rest SemVer-style. Numeric suffixes ("1.0-1" against "1.0-2", package revisions), hashes ("1.2-f3b0af8") and a
     /// suffixed version against a bare one still compare equal, as before.
+    ///
+    /// 1Password writes the number first ("8.12.50-23.BETA"). Two suffixes of exactly that shape with the same
+    /// ranked label are ordered by the number; with different labels they stay equal.
     private static func prereleaseOrder(_ lhs: String, _ rhs: String) -> ComparisonResult {
         guard let ld = lhs.firstIndex(of: "-"), let rd = rhs.firstIndex(of: "-") else { return .orderedSame }
         let ls = lhs[lhs.index(after: ld)...].split(separator: ".", omittingEmptySubsequences: false).map(String.init)
         let rs = rhs[rhs.index(after: rd)...].split(separator: ".", omittingEmptySubsequences: false).map(String.init)
         func numeric(_ s: String) -> Bool { !s.isEmpty && s.count <= 18 && s.allSatisfy { $0.isASCII && $0.isNumber } }
         func plain(_ s: String) -> Bool { !s.isEmpty && s.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) } }
+        if ls.count == 2, rs.count == 2, numeric(ls[0]), numeric(rs[0]), ls[1].lowercased() == rs[1].lowercased(),
+           prereleaseRank[ls[1].lowercased()] != nil, let a = UInt64(ls[0]), let b = UInt64(rs[0]) {
+            return a == b ? .orderedSame : (a < b ? .orderedAscending : .orderedDescending)
+        }
         guard let l0 = ls.first, let r0 = rs.first, ls.allSatisfy(plain), rs.allSatisfy(plain),
               let lr = prereleaseRank[l0.lowercased()], let rr = prereleaseRank[r0.lowercased()] else { return .orderedSame }
         if lr != rr { return lr < rr ? .orderedAscending : .orderedDescending }

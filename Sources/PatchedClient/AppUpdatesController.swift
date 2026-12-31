@@ -198,7 +198,8 @@ extension InstalledApp {
                   isAppStore: FileManager.default.fileExists(atPath: app.path + "/Contents/_MASReceipt"),
                   isWrappedIOSApp: app.isWrappedIOSApp,
                   sparklePublicEDKey: app.vendorMetadata.sparklePublicEDKey,
-                  isBackgroundOnly: app.vendorMetadata.backgroundOnly)
+                  isBackgroundOnly: app.vendorMetadata.backgroundOnly,
+                  applicationINI: app.vendorMetadata.applicationINIBytes, hasTestMarker: app.vendorMetadata.testMarker)
     }
 }
 
@@ -417,6 +418,10 @@ public struct AppUpdateRow: Identifiable, Equatable, Sendable {
         switch upgrade {
         case .developerMarked, .newMajorVersion:
             return String(localized: "Upgrade available: a new major version, which may need a new licence. Update All leaves it for you.")
+        case .leavesTrack(.longTerm):
+            return String(localized: "Upgrade available: the regular version, in place of your long-term version. Update All leaves it for you.")
+        case .leavesTrack(.test):
+            return String(localized: "Upgrade available: the regular version, in place of your test version. Update All leaves it for you.")
         case .informational:
             return String(localized: "Upgrade available. The developer asks you to read about this release before installing it. Update All leaves it for you.")
         }
@@ -473,6 +478,7 @@ extension NoSourceReason {
         case .ignored: return String(localized: "Hidden")
         case .updatedElsewhere: return String(localized: "Updated with another app or its developer's tool")
         case .thisApp: return String(localized: "This app")
+        case .unknownTrack: return String(localized: "Can't tell if this is the regular or ESR version")
         }
     }
 }
@@ -578,6 +584,10 @@ public struct AppUpgradeConfirmation: Equatable, Sendable {
         switch upgrade {
         case .informational:
             return String(localized: "The developer marks \(to) as a release to read about before installing. Patched won't install it as part of Update All or automatic updates.")
+        case .leavesTrack(.longTerm):
+            return String(localized: "You have a long-term version (\(from)). This replaces it with the regular version (\(to)). Patched won't install it as part of Update All or automatic updates.")
+        case .leavesTrack(.test):
+            return String(localized: "You have a test version (\(from)). This replaces it with the regular version (\(to)). Patched won't install it as part of Update All or automatic updates.")
         case .developerMarked, .newMajorVersion:
             return String(localized: "This is a new major version (\(from) to \(to)). It may need a new or paid licence, so check with the developer first. Patched won't install it as part of Update All or automatic updates.")
         }

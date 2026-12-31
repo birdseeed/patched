@@ -47,6 +47,23 @@ private func vendorIssue(_ result: LocalInventoryObservation, _ kind: LocalInven
     try expect(result.completeness == .incomplete && result.issues.contains { $0.kind == kind }, "Unsafe vendor input did not report literal issue \(kind)")
 }
 @MainActor func registerInstalledVendorMetadataChecks() {
+    check("installed vendor: application.ini is read for Firefox and Thunderbird only, and test markers come from Info.plist") {
+        let f = try VendorMetadataFixture(); defer { f.clean() }
+        let bytes = Data("[App]\nRemotingName=firefox-esr\n".utf8)
+        func make(_ name: String, _ identifier: String, _ extra: [String: Any] = [:]) throws -> URL {
+            let app = try f.app(name)
+            let plist = ["CFBundleName": "Literal Vendor", "CFBundleIdentifier": identifier, "CFBundleShortVersionString": "2.3", "CFBundleVersion": "47"]
+            try PropertyListSerialization.data(fromPropertyList: extra.merging(plist) { a, _ in a }, format: .xml, options: 0)
+                .write(to: app.appendingPathComponent("Contents/Info.plist"))
+            try bytes.write(to: app.appendingPathComponent("Contents/Resources/application.ini"))
+            return app
+        }
+        let firefox = try make("Firefox.app", "org.mozilla.firefox"), other = try make("Other.app", "example.vendor", ["OMNIWMCanaryTag": "canary-1"])
+        let result = await f.scan(), row = try vendorRow(result, firefox), plain = try vendorRow(result, other)
+        try expect(row.vendorMetadata.applicationINIBytes == bytes && !row.vendorMetadata.testMarker, "Firefox's application.ini was not read")
+        try expect(plain.vendorMetadata.applicationINIBytes == nil && plain.vendorMetadata.testMarker, "read for another app, or its marker was missed")
+        try expect(result.issues.isEmpty, "issues: \(result.issues)")
+    }
     for binary in [false, true] {
         check("installed vendor: \(binary ? "binary" : "XML") plist exposes literal HTTPS claim and exact unparsed config bytes") {
             let f = try VendorMetadataFixture(); defer { f.clean() }

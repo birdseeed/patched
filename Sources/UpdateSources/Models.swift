@@ -47,6 +47,9 @@ public enum NoSourceReason: String, Sendable, Equatable, CaseIterable {
     /// Patched's curated catalogue says the app has no update of its own (a helper or component updated with
     /// another app, or by its developer's own tool): nothing was looked up.
     case updatedElsewhere = "updated_elsewhere"
+    /// Firefox or Thunderbird with nothing readable to say whether it is the regular version or ESR. Nothing is offered,
+    /// because the wrong one could be.
+    case unknownTrack = "unknown_track"
 
     public var text: String {
         switch self {
@@ -55,6 +58,7 @@ public enum NoSourceReason: String, Sendable, Equatable, CaseIterable {
         case .appStoreNotListed: return "updates through the App Store (not in its public lookup)"
         case .ignored: return "ignored in the catalogue"
         case .updatedElsewhere: return "no update of its own (updated with another app or by its developer's tool)"
+        case .unknownTrack: return "can't tell which release line this copy follows (regular or ESR)"
         }
     }
     public static let patchedBundleID = "im.patched.app"
@@ -125,6 +129,8 @@ public struct UpdateOffer: Sendable, Equatable {
     /// The download is a disk image that holds the developer's installer package with this file name (a Homebrew cask
     /// whose only artifact is `pkg "Name.pkg"`, such as Google Drive), not an app. Always a bare file name ending .pkg.
     public let packageInDiskImage: String?
+    /// Installing this would take the copy off the long-term or test version it follows, so it needs the user's say-so.
+    public internal(set) var leavesTrack: ReleaseTrack.Kind?
     /// What the developer says changed, for people to read. Nothing is ever decided from it.
     public internal(set) var releaseNotes: ReleaseNotes?
     /// The update installs through an installer package: a `.pkg` download, or a package inside a disk image.
@@ -146,6 +152,8 @@ public struct UpdateOffer: Sendable, Equatable {
         self.packageInDiskImage = format == .dmg ? packageInDiskImage.flatMap(Self.packageFileName) : nil
         self.releaseNotes = releaseNotes ?? ReleaseNotes.gitHubRelease(ofDownload: downloadURL)
     }
+
+    @_spi(Testing) public mutating func markForTesting(_ kind: ReleaseTrack.Kind) { leavesTrack = kind }
 
     /// A safe bare package file name: no folders, no leading dot, ends `.pkg`, at most 255 bytes.
     public static func packageFileName(_ name: String) -> String? {
@@ -277,11 +285,16 @@ public struct InstalledApp: Sendable, Equatable {
     public var pinsSparkleKey: Bool { sparklePublicEDKey != nil }
     /// Info.plist `LSBackgroundOnly` is true and names no icon: a helper with no UI of its own. Display hint only.
     public let isBackgroundOnly: Bool
+    /// Raw `Contents/Resources/application.ini`, read only for the apps in `MozillaTrack.casks`.
+    public let applicationINI: Data?
+    /// Info.plist marks this copy as a test version (`ReleaseTrack.hasTestMarker`).
+    public let hasTestMarker: Bool
 
     public init(name: String, path: String, bundleID: String?, shortVersion: String?, build: String?,
                 sparkleFeed: String? = nil, sparkleFeedRejected: Bool = false, electronConfig: Data? = nil,
                 isAppStore: Bool = false, isWrappedIOSApp: Bool = false, sparklePublicEDKey: String? = nil,
-                isBackgroundOnly: Bool = false) {
+                isBackgroundOnly: Bool = false, applicationINI: Data? = nil, hasTestMarker: Bool = false) {
+        self.applicationINI = applicationINI; self.hasTestMarker = hasTestMarker
         self.sparklePublicEDKey = sparklePublicEDKey
         self.isBackgroundOnly = isBackgroundOnly
         self.isAppStore = isAppStore || isWrappedIOSApp

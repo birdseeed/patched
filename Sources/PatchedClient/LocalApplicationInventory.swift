@@ -348,7 +348,7 @@ private struct InventoryScan {
         }
         var display = fallback(bundle.name), identifier: String?, version: String?, build: String?
         var disposition: LocalInventoryMetadataDisposition = .unavailable
-        var feed: String?, config: Data?, product: Data?
+        var feed: String?, config: Data?, product: Data?, applicationINI: Data?, testMarker = false
         var edKey: String?
         var backgroundOnly = false
         var installedIcon: LocalInstalledIcon?
@@ -406,6 +406,7 @@ private struct InventoryScan {
             }
             display = preferred ?? name ?? display
             edKey = dictionary["SUPublicEDKey"] == nil ? nil : (dictionary["SUPublicEDKey"] as? String ?? "")
+            testMarker = ReleaseTrack.hasTestMarker(infoPlist: dictionary)
             switch dictionary["LSBackgroundOnly"] {
             case let number as NSNumber: backgroundOnly = number.boolValue
             case let text as String: backgroundOnly = ["1", "yes", "true"].contains(text.lowercased())
@@ -430,7 +431,11 @@ private struct InventoryScan {
             // Parsing is also inside the identity window. No accepted metadata survives a swap.
             try contents.confirm()
             try InventoryIO.confirm(fd, before, parent: contents.fd, name: "Info.plist")
-            (config, configDisposition) = electronConfig(contents, applicationPath: bundle.path)
+            (config, configDisposition) = resourceText("app-update.yml", contents, applicationPath: bundle.path)
+            // The only two apps whose release line has to be read from a file (`MozillaTrack`).
+            if MozillaTrack.applies(toBundleID: identifier) {
+                (applicationINI, _) = resourceText("application.ini", contents, applicationPath: bundle.path)
+            }
             (product, productDisposition) = productJSON(contents, applicationPath: bundle.path)
             installedIcon = icon(dictionary["CFBundleIconFile"], contents: contents, applicationPath: bundle.path)
             // Optional vendor-file failure is independent, but no claim survives
@@ -440,7 +445,7 @@ private struct InventoryScan {
         } catch {
             identifier = nil; version = nil; build = nil; display = fallback(bundle.name)
             disposition = (error as? InventoryFailure) == .absent ? .unavailable : .refused
-            feed = nil; config = nil; product = nil; installedIcon = nil; edKey = nil
+            feed = nil; config = nil; product = nil; installedIcon = nil; edKey = nil; applicationINI = nil; testMarker = false
             feedDisposition = disposition; configDisposition = disposition; productDisposition = disposition
             issue((error as? InventoryFailure) == .absent ? .metadataUnavailable : InventoryIO.issue(error), bundle.path)
         }
@@ -455,7 +460,8 @@ private struct InventoryScan {
                 vendorMetadata: LocalInstalledVendorMetadata(sparkleFeedURL: feed, electronConfigBytes: config,
                     sparkleDisposition: feedDisposition, electronDisposition: configDisposition,
                     productJSONBytes: product, productJSONDisposition: productDisposition,
-                    sparklePublicEDKey: edKey, backgroundOnly: backgroundOnly), installedIcon: installedIcon))
+                    sparklePublicEDKey: edKey, backgroundOnly: backgroundOnly,
+                    applicationINIBytes: applicationINI, testMarker: testMarker), installedIcon: installedIcon))
             if rows.count == LocalInventoryLimits.applications { issue(.applicationLimit, bundle.path) }
         }
     }
@@ -520,18 +526,18 @@ private struct InventoryScan {
         }
     }
 
-    /// Observe only the fixed installed file. These bytes are unparsed, untrusted
+    /// Observe only one fixed installed file (`app-update.yml` or `application.ini`). These bytes are unparsed, untrusted
     /// claims and share the plist budget, including unsuccessful reserved reads.
-    mutating func electronConfig(_ contents: InventoryDirectory, applicationPath: String) -> (Data?, LocalInventoryMetadataDisposition) {
+    mutating func resourceText(_ name: String, _ contents: InventoryDirectory, applicationPath: String) -> (Data?, LocalInventoryMetadataDisposition) {
         do {
             let resources = try contents.child("Resources")
-            let before = try InventoryIO.named(resources.fd, "app-update.yml")
+            let before = try InventoryIO.named(resources.fd, name)
             guard before.st_mode & S_IFMT == S_IFREG, before.st_nlink == 1 else { throw InventoryFailure.unsafe }
-            let fd = openat(resources.fd, "app-update.yml", InventoryIO.fileFlags)
+            let fd = openat(resources.fd, name, InventoryIO.fileFlags)
             guard fd >= 0 else { throw InventoryFailure.unreadable }
             defer { close(fd) }
             try resources.confirm()
-            try InventoryIO.confirm(fd, before, parent: resources.fd, name: "app-update.yml")
+            try InventoryIO.confirm(fd, before, parent: resources.fd, name: name)
             guard before.st_size >= 0, before.st_size <= 65_536 else {
                 issue(.malformedMetadata, applicationPath); return (nil, .malformed)
             }
@@ -544,7 +550,7 @@ private struct InventoryScan {
             var bytes = [UInt8](repeating: 0, count: size), offset = 0
             while offset < size {
                 try resources.confirm()
-                try InventoryIO.confirm(fd, before, parent: resources.fd, name: "app-update.yml")
+                try InventoryIO.confirm(fd, before, parent: resources.fd, name: name)
                 let count = bytes.withUnsafeMutableBytes {
                     pread(fd, $0.baseAddress! + offset, min(65_536, size - offset), off_t(offset))
                 }
@@ -553,13 +559,13 @@ private struct InventoryScan {
                 offset += count
             }
             try resources.confirm()
-            try InventoryIO.confirm(fd, before, parent: resources.fd, name: "app-update.yml")
+            try InventoryIO.confirm(fd, before, parent: resources.fd, name: name)
             guard !bytes.contains(0), String(bytes: bytes, encoding: .utf8) != nil else {
                 issue(.malformedMetadata, applicationPath); return (nil, .malformed)
             }
             let data = Data(bytes)
             try resources.confirm()
-            try InventoryIO.confirm(fd, before, parent: resources.fd, name: "app-update.yml")
+            try InventoryIO.confirm(fd, before, parent: resources.fd, name: name)
             return (data, .observed)
         } catch InventoryFailure.absent {
             return (nil, .unavailable)

@@ -1730,6 +1730,7 @@ registerUpdateSourceInputChecks()
 // MARK: Major upgrades (MajorUpgradeChecks.swift)
 
 registerMajorUpgradeChecks()
+registerReleaseTrackChecks()
 
 // MARK: Apps installed with Homebrew (HomebrewInstalledChecks.swift)
 

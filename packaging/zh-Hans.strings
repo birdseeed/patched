@@ -841,3 +841,8 @@
 "%@ wasn't uninstalled, because Patched is still working on an app. Try again in a moment." = "%@ 未被卸载，因为 Patched 仍在处理某个应用。请稍后重试。";
 "An earlier update didn't finish, so %@ wasn't uninstalled. Choose Recover on the Updates screen, then try again." = "之前的更新没有完成，因此未卸载 %@。请在“更新”页面选择“恢复”，然后重试。";
 "%@ couldn't be uninstalled, and it is still in place." = "无法卸载 %@，它仍在原处。";
+"Can't tell if this is the regular or ESR version" = "无法确定这是常规版本还是 ESR 版本";
+"Upgrade available: the regular version, in place of your long-term version. Update All leaves it for you." = "可从当前的长期支持版本改用常规版本。“全部更新”会跳过此版本，请自行决定是否升级。";
+"Upgrade available: the regular version, in place of your test version. Update All leaves it for you." = "可从当前的测试版本改用常规版本。“全部更新”会跳过此版本，请自行决定是否升级。";
+"You have a long-term version (%@). This replaces it with the regular version (%@). Patched won't install it as part of Update All or automatic updates." = "你使用的是长期支持版本（%1$@）。此操作会将其替换为常规版本（%2$@）。“全部更新”和自动更新都会跳过此版本。";
+"You have a test version (%@). This replaces it with the regular version (%@). Patched won't install it as part of Update All or automatic updates." = "你使用的是测试版本（%1$@）。此操作会将其替换为常规版本（%2$@）。“全部更新”和自动更新都会跳过此版本。";

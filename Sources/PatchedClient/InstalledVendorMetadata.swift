@@ -10,6 +10,10 @@ public struct LocalInstalledVendorMetadata: Sendable, Equatable {
     /// `LSBackgroundOnly` truthy in Info.plist and no icon of its own named there (a helper, not an app people
     /// know they have). Display hint only, never authority.
     public let backgroundOnly: Bool
+    /// Raw `Contents/Resources/application.ini`, for Firefox and Thunderbird only. nil for every other app.
+    public let applicationINIBytes: Data?
+    /// Info.plist marks the copy as a test version (`ReleaseTrack.hasTestMarker`).
+    public let testMarker: Bool
     public let sparkleDisposition: LocalInventoryMetadataDisposition
     public let electronDisposition: LocalInventoryMetadataDisposition
     public let productJSONDisposition: LocalInventoryMetadataDisposition
@@ -24,7 +28,8 @@ public struct LocalInstalledVendorMetadata: Sendable, Equatable {
                   productJSONBytes: Data? = nil,
                   productJSONDisposition: LocalInventoryMetadataDisposition = .unavailable,
                   sparklePublicEDKey: String? = nil,
-                  backgroundOnly: Bool = false) {
+                  backgroundOnly: Bool = false, applicationINIBytes: Data? = nil, testMarker: Bool = false) {
+        self.applicationINIBytes = applicationINIBytes; self.testMarker = testMarker
         self.sparkleFeedURL = sparkleFeedURL
         self.electronConfigBytes = electronConfigBytes
         self.sparkleDisposition = sparkleDisposition

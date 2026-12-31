@@ -422,7 +422,8 @@ private struct AppsListRowView: View {
             } else {
                 Text(verbatim: row.listStatus).font(.callout)
                     .foregroundStyle((row.hasUpdateToShow && !row.isHeld) || row.selfUpdateVersion != nil ? BrandAccent.color : Color.secondary)
-                    .lineLimit(1).truncationMode(.tail).frame(maxWidth: 220, alignment: .trailing)
+                    // Two lines, so that a reason such as "Can't tell if this is the regular or ESR version" is readable in full.
+                    .lineLimit(2).truncationMode(.tail).multilineTextAlignment(.trailing).frame(maxWidth: 220, alignment: .trailing)
                 if !row.isIgnored, controller.appStoreMove(row) != nil {
                     // The same question as the menu item: nothing moves on this click.
                     Button("Move…") { controller.askToMoveFromAppStore(id: row.id) }

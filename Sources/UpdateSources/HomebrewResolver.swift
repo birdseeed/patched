@@ -82,7 +82,7 @@ public enum HomebrewResolver {
             return .failure(.unversioned("cask version is \"\(version)\""))
         }
         let parts = version.split(separator: ",", maxSplits: 1, omittingEmptySubsequences: false)
-        let display = String(parts[0]).trimmingCharacters(in: .whitespaces)
+        let display = mozillaVersion(String(parts[0]).trimmingCharacters(in: .whitespaces), token: token)
         let build = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : nil
         guard !display.isEmpty, display.rangeOfCharacter(from: .decimalDigits) != nil else {
             return .failure(.unversioned("cask version is \"\(version)\""))
@@ -100,6 +100,14 @@ public enum HomebrewResolver {
                                     downloadURL: downloadURL, sha256: sha256, minimumSystemVersion: minimum,
                                     format: format, source: .homebrewCask(token: token),
                                     packageInDiskImage: format == .dmg ? packageOnly(record["artifacts"]) : nil))
+    }
+
+    /// Mozilla's ESR and beta casks may name the line in the version ("153.9.0esr", "163.0b7"), but the apps themselves
+    /// say "153.9.0" and "163.0". Without the suffix the two compare as they should, and the download matches the offer.
+    @_spi(Testing) public static func mozillaVersion(_ version: String, token: String) -> String {
+        guard MozillaTrack.casks.values.contains(where: { token == $0 + "@esr" || token == $0 + "@beta" }),
+              let suffix = version.range(of: "(?<=[0-9])(?:esr|b[0-9]+)$", options: .regularExpression) else { return version }
+        return String(version[..<suffix.lowerBound])
     }
 
     /// The package file name when the cask installs exactly one `pkg` and no app (Google Drive: a disk image holding
@@ -150,6 +158,7 @@ struct CaskMeta: Equatable, Sendable {
     var words: Set<String> = []     // identifying words from the token and names
     var normalisedToken = ""
     var appCount = 0
+    var version: String?
 }
 
 /// Filename matching is a fallback. Declared product identities must match exactly. When the filename finds nothing,
@@ -225,6 +234,7 @@ public struct CaskIndex: Sendable, Equatable {
             var declared: Set<String> = []
             var info = CaskMeta()
             info.normalisedToken = Self.normalise(token)
+            info.version = entry["version"] as? String
             let names = strings(entry["name"] ?? [])
             info.names = names.map(Self.normalise)
             info.words = Self.words(token.replacingOccurrences(of: "-", with: " ")).union(names.flatMap { Self.words($0) })
@@ -277,6 +287,13 @@ public struct CaskIndex: Sendable, Equatable {
     }
     /// Whether the list holds this cask (withdrawn and disabled ones are left out of it).
     public func contains(token: String) -> Bool { meta[token] != nil }
+    /// The other release lines Homebrew has of the cask an app of this file name comes from, with their versions:
+    /// `blender@lts` for "Blender.app". Numbered ones (`bbedit@14`) are older versions, not lines, and are left out.
+    func otherTracks(ofAppNamed name: String) -> [(token: String, version: String)] {
+        guard let base = token(forAppNamed: name) else { return [] }
+        return Set(tokensByApp[name] ?? []).filter { $0.hasPrefix(base + "@") && $0.dropFirst(base.count + 1).first?.isLetter == true }
+            .sorted().map { ($0, meta[$0]?.version ?? "") }
+    }
     public func token(forAppNamed name: String) -> String? {
         guard let tokens = tokensByApp[name] else { return nil }
         let unique = Set(tokens)
